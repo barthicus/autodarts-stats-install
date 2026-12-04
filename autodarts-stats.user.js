@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Autodarts Stats
 // @namespace    https://barthicus.github.io/autodarts-stats-install/
-// @version      3.2.0
+// @version      3.4.0
 // @description  Nieoficjalne statystyki meczów Autodarts (niezależny dodatek)
 // @match        https://play.autodarts.com/*
 // @match        https://play.autodarts.io/*
@@ -18,7 +18,7 @@
   if (window.__adstats) { if ("userscript" === 'bookmarklet') window.__adstats.open(); return; }
   if (!/(^|\.)autodarts\.(com|io)$/.test(location.hostname)) { if ("userscript" === 'bookmarklet') alert('Otwórz play.autodarts.com i kliknij zakładkę ponownie.'); return; }
   const ADS_TARGET = "userscript";
-  const ADS_VERSION = "3.2.0";
+  const ADS_VERSION = "3.4.0";
 
 // ===== src/core/util.js =====
 // ---------------------------------------------------------------------------
@@ -68,6 +68,7 @@ const SETTINGS_KEY = 'adstats-settings-v1';
 const SETTINGS_DEFAULTS = {
   sessionGapMin: 90,   // przerwa (min), po której zaczyna się nowa sesja
   autoSync: true,      // po wyjściu z meczu: dociągnij nowy mecz i pokaż podsumowanie
+  hiddenGroups: [],    // ukryte grupy menu (id z UI_GROUPS); dane nadal się pobierają i liczą
 };
 
 function getSetting(k) {
@@ -922,12 +923,16 @@ function boardPolarOffset(c, n, mult) {
   return { rad: (r - rT) * BOARD_MM, tan: ((wrap180(boardAngle(n) - th) * Math.PI) / 180) * r * BOARD_MM, r };
 }
 
-/** Rysunek całej tarczy z kropkami: dots = [{ x, y, color }]. */
-function boardSvg(dots, size) {
+/**
+ * Rysunek całej tarczy: dots = [{ x, y, color }] – kropki; heat = [{ x, y }] – mapa gęstości
+ * (wszystkie lotki, kratki ~5 mm rozmyte filtrem; kolor od niebieskiego przez żółty do czerwonego).
+ */
+function boardSvg(dots, size, heat) {
   const S = size || 300, c = S / 2, k = S / 2 / 1.13;
   const P = (x, y) => (c + x * k).toFixed(1) + ',' + (c - y * k).toFixed(1);
-  let s = '<svg width="' + S + '" height="' + S + '" style="display:block;margin:8px auto;font:10px system-ui">';
+  let s = '<svg class="ads-board" width="' + S + '" height="' + S + '" style="display:block;margin:8px auto;font:10px system-ui">';
   s += '<circle cx="' + c + '" cy="' + c + '" r="' + (k * 1.0) + '" fill="#0f172a" stroke="#475569"/>';
+  if (heat && heat.length) s += boardHeatLayer(heat, c, k);
   for (const r of [BOARD_R.dIn, BOARD_R.tOut, BOARD_R.tIn, BOARD_R.bullOut, BOARD_R.bullIn]) s += '<circle cx="' + c + '" cy="' + c + '" r="' + (k * r).toFixed(1) + '" fill="none" stroke="#475569" stroke-width=".8"/>';
   for (let i = 0; i < 20; i++) {
     const a = ((90 - 9 - i * 18) * Math.PI) / 180;
@@ -935,11 +940,33 @@ function boardSvg(dots, size) {
     const am = ((90 - i * 18) * Math.PI) / 180;
     s += '<text x="' + (c + Math.cos(am) * k * 1.07).toFixed(1) + '" y="' + (c - Math.sin(am) * k * 1.07 + 3.5).toFixed(1) + '" text-anchor="middle" fill="#9ca3af">' + BOARD_ORDER[i] + '</text>';
   }
-  for (const d of dots) {
+  for (const d of dots || []) {
     const [x, y] = P(d.x, d.y).split(',');
     s += '<circle cx="' + x + '" cy="' + y + '" r="2.2" fill="' + d.color + '" fill-opacity=".75"/>';
   }
   return s + '</svg>';
+}
+
+/** Warstwa gęstości: kratki 5 mm, kolor i krycie wg liczby lotek (pierwiastek – widać też rzadkie miejsca). */
+function boardHeatLayer(pts, c, k) {
+  const cell = 5 / BOARD_MM, grid = {};
+  let max = 0;
+  for (const p of pts) {
+    const key = Math.floor(p.x / cell) + ',' + Math.floor(p.y / cell);
+    const v = (grid[key] = (grid[key] || 0) + 1);
+    if (v > max) max = v;
+  }
+  const ramp = (t) => { // 0 → niebieski, 0.5 → żółty, 1 → czerwony
+    const a = t < 0.5 ? [59, 130, 246] : [250, 204, 21], b = t < 0.5 ? [250, 204, 21] : [239, 68, 68], u = t < 0.5 ? t * 2 : (t - 0.5) * 2;
+    return 'rgb(' + a.map((x, i) => Math.round(x + (b[i] - x) * u)).join(',') + ')';
+  };
+  const w = (cell * k).toFixed(2);
+  let s = '<defs><filter id="ads-heat-blur" x="-10%" y="-10%" width="120%" height="120%"><feGaussianBlur stdDeviation="' + (cell * k * 0.9).toFixed(2) + '"/></filter></defs><g filter="url(#ads-heat-blur)">';
+  for (const key of Object.keys(grid)) {
+    const [i, j] = key.split(',').map(Number), t = Math.sqrt(grid[key] / max);
+    s += '<rect x="' + (c + i * cell * k).toFixed(1) + '" y="' + (c - (j + 1) * cell * k).toFixed(1) + '" width="' + w + '" height="' + w + '" fill="' + ramp(t) + '" fill-opacity="' + (0.25 + 0.7 * t).toFixed(2) + '"/>';
+  }
+  return s + '</g>';
 }
 
 /**
@@ -966,6 +993,40 @@ function doubleFrameSvg(dots) {
   return s + '</svg>';
 }
 
+/** Kolor skuteczności 0–1 względem średniej avg: czerwony (słabo) → żółty → zielony (dobrze). */
+function boardRateColor(r, avg) {
+  const t = Math.max(0, Math.min(1, avg ? 0.5 + (r - avg) / (2 * Math.max(avg, 0.05)) : r));
+  const a = t < 0.5 ? [239, 68, 68] : [250, 204, 21], b = t < 0.5 ? [250, 204, 21] : [34, 197, 94], u = t < 0.5 ? t * 2 : (t - 0.5) * 2;
+  return 'rgb(' + a.map((x, i) => Math.round(x + (b[i] - x) * u)).join(',') + ')';
+}
+
+/**
+ * Tarcza „skuteczność na doublach”: pierścień double pokolorowany wg trafień każdego pola (względem średniej),
+ * liczba % przy polu, bull w środku. stats = { <n 1–20 | 25>: { h, a } }; pola bez prób – szare.
+ */
+function boardDoublesSvg(stats, size) {
+  const S = size || 300, c = S / 2, k = S / 2 / 1.2;
+  const pt = (rr, deg) => { const t = ((deg - 90) * Math.PI) / 180; return (c + rr * k * Math.cos(t)).toFixed(1) + ' ' + (c + rr * k * Math.sin(t)).toFixed(1); };
+  const arc = (r0, r1, a0, a1, fill, tip) => '<path d="M' + pt(r1, a0) + 'A' + (r1 * k).toFixed(1) + ' ' + (r1 * k).toFixed(1) + ' 0 0 1 ' + pt(r1, a1) + 'L' + pt(r0, a1) + 'A' + (r0 * k).toFixed(1) + ' ' + (r0 * k).toFixed(1) + ' 0 0 0 ' + pt(r0, a0) + 'Z" fill="' + fill + '" stroke="#0b1220" stroke-width="1">' + (tip ? '<title>' + tip + '</title>' : '') + '</path>';
+  let tot = 0, hit = 0;
+  for (const n of Object.keys(stats)) { tot += stats[n].a; hit += stats[n].h; }
+  const avg = tot ? hit / tot : 0;
+  let s = '<svg class="ads-board" width="' + S + '" height="' + S + '" style="display:block;margin:8px auto;font:600 10px system-ui">';
+  s += '<circle cx="' + c + '" cy="' + c + '" r="' + (k * 1.02).toFixed(1) + '" fill="#0b1220"/>';
+  for (let i = 0; i < 20; i++) {
+    const n = BOARD_ORDER[i], a0 = i * 18 - 9, a1 = a0 + 18, st = stats[n];
+    s += arc(0.12, 0.78, a0, a1, i % 2 ? '#1e293b' : '#172033');
+    const r = st && st.a ? st.h / st.a : null;
+    s += arc(0.8, 1, a0, a1, r == null ? '#334155' : boardRateColor(r, avg), 'D' + n + (st ? ': trafione ' + st.h + ' z ' + st.a + ' lotek' + (r != null ? ' (' + Math.round(r * 100) + '%)' : '') : ': brak prób'));
+    const lab = pt(1.11, i * 18).split(' ');
+    s += '<text x="' + lab[0] + '" y="' + (+lab[1] + 3.5).toFixed(1) + '" text-anchor="middle" fill="#94a3b8">' + n + '</text>';
+    if (r != null) { const p = pt(0.68, i * 18).split(' '); s += '<text x="' + p[0] + '" y="' + (+p[1] + 3.5).toFixed(1) + '" text-anchor="middle" fill="#e5e7eb" font-size="9">' + Math.round(r * 100) + '<tspan font-size="7" fill="#94a3b8">%</tspan></text>'; }
+  }
+  const b = stats[25], rb = b && b.a ? b.h / b.a : null;
+  s += '<circle cx="' + c + '" cy="' + c + '" r="' + (k * 0.11).toFixed(1) + '" fill="' + (rb == null ? '#334155' : boardRateColor(rb, avg)) + '" stroke="#0b1220"><title>Bull' + (b ? ': trafione ' + b.h + ' z ' + b.a + ' lotek' : ': brak prób') + '</title></circle>';
+  return s + '</svg>';
+}
+
 // ===== src/core/widgets.js =====
 // ---------------------------------------------------------------------------
 // core/widgets.js – małe kawałki HTML wspólne dla modułów
@@ -984,6 +1045,23 @@ function uiDelta(d, digits, lowerBetter) {
 
 const uiBox = (inner) => '<div style="margin:10px 0;padding-top:8px;border-top:1px solid #333">' + inner + '</div>';
 const uiBig = (v, label, color) => '<div style="font-size:26px;font-weight:700;color:' + (color || '#22c55e') + '">' + v + '</div><div style="color:#9ca3af;font-size:12px">' + label + '</div>';
+
+/** Cienki pasek 0–100% pod liczbą w komórce tabeli (kolor: < 30% czerwony, ≥ 60% zielony). */
+const uiMeter = (r) => (r == null || isNaN(r) ? '' : '<span class="ads-meter"><i style="width:' + Math.max(0, Math.min(100, r * 100)).toFixed(1) + '%;background:' + (r >= 0.6 ? '#22c55e' : r < 0.3 ? '#f87171' : '#3b82f6') + '"></i></span>');
+
+/**
+ * Pasek rozkładu (części sumują się do n): parts = [{ label, v, color }]. Po najechaniu: % i liczba.
+ * uiLegend – legenda do niego; z n pokazuje też % każdej części.
+ */
+const uiStack = (parts, n) => '<span class="ads-stack">' + parts.map((p) => (p.v ? '<i style="width:' + ((p.v / n) * 100).toFixed(1) + '%;background:' + p.color + '" title="' + esc(p.label) + ': ' + pct((p.v / n) * 100) + ' (' + p.v + ')"></i>' : '')).join('') + '</span>';
+const uiLegend = (parts, n) => '<div class="ads-legend">' + parts.map((p) => '<span><i style="background:' + p.color + '"></i>' + esc(p.label) + (n ? ' <b>' + pct((p.v / n) * 100) + '</b>' : '') + '</span>').join('') + '</div>';
+
+/**
+ * Karta z tytułem i ikoną (głównie układ pełnego ekranu). span: '' | 'ads-span2' (2 kolumny) | 'ads-span' (cała szerokość);
+ * w okienku span nie ma znaczenia. Ikona z ICONS (theme.js).
+ */
+const uiCard = (title, ic, inner, span) => '<div' + (span ? ' class="' + span + '"' : '') + ' style="margin:10px 0;padding-top:8px;border-top:1px solid #333">' +
+  (title ? '<div class="ads-cardt">' + icon(ic, 18) + esc(title) + '</div>' : '') + inner + '</div>';
 
 // ===== src/core/theme.js =====
 // ---------------------------------------------------------------------------
@@ -1009,6 +1087,11 @@ const ICONS = {
   down: '<path d="M12 4v11M7 11l5 5 5-5M4 20h16"/>',
   up: '<path d="M12 16V5M7 9l5-5 5 5M4 20h16"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.5h.01"/>',
+  chev: '<path d="M6 9l6 6 6-6"/>',
+  coach: '<path d="M4 9.5 12 5l8 4.5-8 4.5-8-4.5Z"/><path d="M7.5 11.5v4c1.2 1.3 2.7 2 4.5 2s3.3-.7 4.5-2v-4M20 9.5V15"/>',
+  eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/>',
+  expand: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
+  shrink: '<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>',
   trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>',
 };
 
@@ -1017,6 +1100,7 @@ const icon = (k, size) => '<svg class="ads-i" width="' + (size || 18) + '" heigh
 
 /** Grupy głównej nawigacji; moduł wskazuje swoją przez `group` (brak = „Inne”). */
 const UI_GROUPS = [
+  { id: 'coach', name: 'Trener' },
   { id: 'x01', name: 'X01' },
   { id: 'bobs', name: "Bob's 27" },
   { id: 'rc', name: 'Checkout' },
@@ -1029,7 +1113,7 @@ const UI_CSS = `
 #adstats-btn{position:fixed;right:16px;bottom:16px;z-index:99999;display:flex;align-items:center;gap:8px;padding:9px 14px;border-radius:999px;border:1px solid #3b82f6;background:#0b1530;color:#fff;font:600 13px system-ui;cursor:pointer;box-shadow:0 4px 16px rgba(0,0,0,.4)}
 #adstats-btn:hover{background:#13224a}
 #adstats-btn .ads-i{color:#60a5fa}
-#adstats-panel{position:fixed;right:16px;bottom:64px;z-index:99999;box-sizing:border-box;width:min(440px,calc(100vw - 24px));max-height:calc(100vh - 88px);flex-direction:column;overflow:hidden;border-radius:16px;border:1px solid #273449;background:#0f1626;color:#e5e7eb;font:13px/1.5 system-ui;box-shadow:0 12px 40px rgba(0,0,0,.6);text-align:left}
+#adstats-panel{display:flex;position:fixed;right:16px;bottom:64px;z-index:99999;box-sizing:border-box;width:min(440px,calc(100vw - 24px));height:min(720px,calc(100vh - 88px));flex-direction:column;overflow:hidden;border-radius:16px;border:1px solid #273449;background:#0f1626;color:#e5e7eb;font:13px/1.5 system-ui;box-shadow:0 12px 40px rgba(0,0,0,.6);text-align:left}
 #adstats-panel *{box-sizing:border-box}
 #adstats-panel button{font-family:inherit;line-height:1.3;cursor:pointer}
 #adstats-panel :focus-visible,#adstats-btn:focus-visible{outline:2px solid #60a5fa;outline-offset:1px}
@@ -1058,7 +1142,7 @@ const UI_CSS = `
 .ads-strow span{flex:1}
 .ads-bar{height:4px;margin-top:7px;border-radius:2px;background:#0b1220;overflow:hidden}
 .ads-bar i{display:block;height:100%;background:#3b82f6}
-#adstats-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;color-scheme:dark;scrollbar-width:thin;scrollbar-color:#334766 transparent;padding:12px 14px 16px}
+#adstats-body{flex:1;min-height:0;overflow:auto;scrollbar-gutter:stable;overscroll-behavior:contain;color-scheme:dark;scrollbar-width:thin;scrollbar-color:#334766 transparent;padding:12px 14px 16px}
 #adstats-body.busy{opacity:.5}
 #adstats-panel .ads-card{margin:0 0 10px;padding:13px 14px;border:1px solid #222e45;border-radius:12px;background:#141d30}
 #adstats-panel .ads-card:last-child{margin-bottom:0}
@@ -1099,42 +1183,186 @@ const UI_CSS = `
 #adstats-panel tr:nth-child(odd) td{background:#182339}
 #adstats-panel td:first-child,#adstats-panel th:first-child{text-align:left}
 #adstats-panel summary{cursor:pointer;list-style-position:inside}
+#adstats-panel td small,#adstats-panel th small{display:block;color:#94a3b8;font-size:10.5px;font-weight:400;line-height:1.25}
+#adstats-panel td small{margin-top:1px}
+#adstats-panel td.ads-wide{width:55%}
+.ads-meter{display:block;height:3px;margin:3px 0 0 auto;width:52px;max-width:100%;border-radius:2px;background:#0b1220;overflow:hidden}
+.ads-meter i{display:block;height:100%}
+.ads-stack{display:flex;height:10px;border-radius:3px;overflow:hidden;background:#0b1220}
+.ads-stack i{display:block;height:100%}
+.ads-legend{display:flex;flex-wrap:wrap;gap:4px 12px;margin:6px 0;color:#94a3b8;font-size:11px}
+.ads-legend span{display:flex;align-items:center;gap:5px}
+.ads-legend i{display:block;width:9px;height:9px;border-radius:2px}
+.ads-legend b{color:#e5e7eb;font-weight:600}
+.ads-toolbar{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 10px}
+#adstats-panel .ads-toolbar .ads-opts{margin:0!important}
+.ads-step,.ads-note-row{display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-top:1px solid #222e45}
+.ads-cardh+.ads-step,.ads-cardh+.ads-note-row,summary+.ads-step,summary+.ads-note-row{border-top:0;padding-top:2px}
+.ads-step>div,.ads-note-row>div{flex:1;min-width:0}
+.ads-step small,.ads-note-row small{display:block;margin-top:2px;color:#94a3b8;font-size:11.5px;line-height:1.45}
+.ads-stepn{flex:none;display:flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;background:#1d3a6e;color:#bfdbfe;font-size:12px;font-weight:700}
+.ads-note-row>span{flex:none;width:22px;text-align:center}
+.ads-hello{display:flex;gap:14px;align-items:center}
+.ads-hello>div{flex:1;min-width:0}
+.ads-hello>.ads-hello-side{flex:0 1 300px;display:flex;flex-direction:column;align-items:flex-end;gap:6px;text-align:right}
+.ads-hello-side small{color:#94a3b8;font-size:11px;line-height:1.4}
+#adstats-panel .ads-art{flex:none;width:64px;height:64px}
+.ads-intro{display:flex;flex-direction:column;align-items:center;text-align:center;padding:4px 2px}
+#adstats-panel .ads-hero{width:150px;height:112px;margin:2px auto 8px}
+.ads-intro-t{font-size:17px;font-weight:700}
+.ads-intro-s{max-width:320px;margin-top:4px;color:#cbd5e1}
+.ads-feats{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:100%;margin:14px 0;text-align:left}
+.ads-feat{display:flex;gap:9px;align-items:flex-start;padding:9px 10px;border-radius:10px;background:#0b1220}
+.ads-feat b{display:block;font-size:12.5px}
+.ads-feat small{display:block;color:#94a3b8;font-size:11px;line-height:1.35}
+.ads-feati{flex:none;display:flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:8px;background:#141d30}
+#adstats-panel .ads-intro-b{justify-content:center;width:100%;max-width:260px;padding:10px 16px;font-size:13px}
+.ads-intro-n{display:flex;gap:6px;align-items:flex-start;max-width:340px;margin-top:10px;color:#94a3b8;font-size:11px;line-height:1.4;text-align:left}
+.ads-intro-n .ads-i{margin-top:1px}
+@media (max-width:380px){.ads-feats{grid-template-columns:1fr}}
+#ads-tip{position:fixed;z-index:100002;max-width:260px;padding:7px 10px;border-radius:9px;border:1px solid #334766;background:rgba(11,18,32,.97);color:#cbd5e1;font:12px/1.45 system-ui;white-space:pre-line;pointer-events:none;box-shadow:0 8px 24px rgba(0,0,0,.5);opacity:0;transform:translateY(4px) scale(.98);transition:opacity .12s,transform .12s}
+#ads-tip.on{opacity:1;transform:none}
+#ads-tip b{display:block;color:#fff;font-size:13px}
+#adstats-body [data-tip]{cursor:default}
+#adstats-body svg [data-tip]{transition:filter .15s,stroke-width .15s,r .15s}
+#adstats-body svg path[data-tip]:hover,#adstats-body svg rect[data-tip]:hover{filter:brightness(1.35);stroke:#fff;stroke-width:1.5}
+#adstats-body svg.ads-chart circle{transition:r .15s,stroke-width .15s}
+#adstats-body svg.ads-chart circle.ads-hot{r:6.5;stroke:#fff;stroke-width:2}
+#adstats-body svg .ads-guide{stroke:#64748b;stroke-dasharray:3 3;pointer-events:none}
+#adstats-panel tr td{transition:background .12s}
+#adstats-panel tr:hover td{background:#22304d}
+#adstats-panel tr[data-tip]:hover td:first-child{box-shadow:inset 3px 0 0 #3b82f6}
+#adstats-body div[data-tip]:hover>span:not(:first-child),.ads-stack i:hover{filter:brightness(1.3)}
+.ads-stack i{transition:filter .12s}
+.ads-ctx{margin:0 0 8px 2px;color:#94a3b8;font-size:12px}
+.ads-fold>summary{display:flex;align-items:center;gap:8px;margin:-2px 0;list-style:none;user-select:none}
+.ads-fold>summary::-webkit-details-marker{display:none}
+.ads-fold>summary .t{flex:1}
+.ads-fold>summary .n{padding:1px 7px;border-radius:999px;background:#0b1220;color:#94a3b8;font-size:11px;font-weight:600}
+.ads-fold>summary .ads-i{color:#94a3b8;transition:transform .15s}
+.ads-fold[open]>summary{margin-bottom:6px}
+.ads-fold[open]>summary .ads-i{transform:rotate(180deg)}
+.ads-fold>summary:hover,.ads-fold>summary:hover .ads-i{color:#fff}
 .ads-toast{position:fixed;right:16px;bottom:64px;z-index:100000;box-sizing:border-box;width:min(340px,calc(100vw - 24px));padding:14px 16px;border-radius:14px;background:#131d33;border:1px solid #3b82f6;color:#e5e7eb;font:13px/1.5 system-ui;box-shadow:0 12px 40px rgba(0,0,0,.6)}
 .ads-toast button{border:0;background:none;color:#cbd5e1;font:600 12px system-ui;cursor:pointer;padding:4px}
 .ads-toast .ads-i{display:block}
+#adstats-panel:not(.ads-full) #adstats-full .t{display:none}
 @media (max-width:430px){.ads-hb .t{display:none}.ads-group{font-size:10px}}
+/* --- pełny ekran: menu z boku, karty w kolumnach (1–3 zależnie od szerokości) --- */
+#adstats-panel.ads-full{display:grid;top:16px;left:16px;right:16px;bottom:16px;width:auto;height:auto;max-width:1560px;margin:0 auto;z-index:100000;font-size:14px;
+  grid-template-columns:200px minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr);grid-template-areas:"head head" "tabs status" "tabs body";box-shadow:0 0 0 100vmax rgba(2,6,23,.72),0 20px 60px rgba(0,0,0,.6)}
+#adstats-panel.ads-full[style*="none"]{display:none}
+.ads-full .ads-head{grid-area:head;padding:14px 16px 14px 20px;border-bottom:1px solid #273449}
+.ads-full .ads-title{font-size:17px}
+.ads-full #adstats-tabs{grid-area:tabs;overflow:auto;padding:14px 10px;border-bottom:0;border-right:1px solid #273449}
+.ads-full #adstats-status{grid-area:status;padding:10px 24px}
+.ads-full #adstats-body{grid-area:body;padding:20px 24px 28px}
+.ads-full .ads-cols{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:18px;align-items:stretch;grid-auto-flow:row dense}
+.ads-full .ads-cols>*{min-width:0}
+.ads-full .ads-groups{flex-direction:column;gap:2px}
+.ads-full .ads-group{flex:none;flex-direction:row;justify-content:flex-start;gap:12px;padding:10px 12px;font-size:13.5px}
+.ads-full .ads-group .ads-i{width:20px;height:20px}
+.ads-full .ads-subs{flex-direction:column;gap:1px;margin:2px 0 8px 32px;padding:0;background:none}
+.ads-full .ads-sub{flex:none;text-align:left;padding:7px 12px;font-size:13px}
+#adstats-panel.ads-full .ads-card{margin:0;padding:16px 18px}
+.ads-full .ads-toolbar,.ads-full .ads-ctx,.ads-full .ads-empty,.ads-full .ads-span,.ads-full #adstats-welcome{grid-column:1/-1}
+.ads-full .ads-toolbar,.ads-full .ads-ctx{margin:0!important}
+.ads-full .ads-span2{grid-column:span 2}
+.ads-full .ads-fold:not([open]){align-self:start}
+.ads-full #adstats-welcome,#adstats-panel.ads-full .ads-card:has(.ads-intro){justify-self:center;width:100%;max-width:620px}
+.ads-full:has(#adstats-welcome){grid-template-columns:0 minmax(0,1fr)}
+.ads-full table{font-size:13px}
+.ads-full .ads-tile .v{font-size:19px}
+.ads-full .ads-tile .l{font-size:12px}
+.ads-full #adstats-body svg.ads-fit{max-width:100%}
+.ads-full #adstats-body svg.ads-board{max-width:520px}
+.ads-full .ads-span svg.ads-fit,.ads-full .ads-span2 svg.ads-fit{max-width:100%}
+.ads-full .ads-cardt{font-size:15px}
+.ads-full .ads-sticky{position:sticky;top:0}
+@media (max-width:1305px){.ads-full .ads-span2{grid-column:auto}} /* 2 kolumny: karta „na 2” obok poprzedniej, bez dziury */
+@media (max-width:760px){
+  #adstats-panel.ads-full{top:0;left:0;right:0;bottom:0;border-radius:0;grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto auto minmax(0,1fr);grid-template-areas:"head" "tabs" "status" "body"}
+  .ads-full #adstats-tabs{border-right:0;border-bottom:1px solid #273449;padding:0 10px 10px}
+  .ads-full .ads-groups{flex-direction:row}
+  .ads-full .ads-group{flex:1;flex-direction:column;gap:4px;padding:8px 2px;font-size:11px}
+  .ads-full .ads-subs{flex-direction:row;margin:8px 0 0;padding:3px;background:#0b1220}
+  .ads-full .ads-sub{flex:1;text-align:center}
+  .ads-full #adstats-body{padding:12px 14px 16px}
+}
 @media (prefers-reduced-motion:reduce){.ads-hb.spin .ads-i{animation:none}}
 `;
 
 /** Układa HTML modułu: sekcje → karty, linie „Etykieta: wartość” → kafelki, wykresy → na szerokość panelu. */
 function uiPolish(root) {
+  uiTipHide(); // nowa treść – stary dymek znika
   const isSection = (n) => n.nodeType === 1 && /border-top:\s*1px solid/.test(n.getAttribute('style') || '');
   const isBar = (n) => n.nodeType === 1 && n.classList.contains('ads-opts');
   const strip = (n) => { n.style.border = n.style.borderTop = ''; n.style.margin = n.style.marginTop = ''; n.style.padding = n.style.paddingTop = ''; };
   const card = () => { const c = document.createElement('section'); c.className = 'ads-card'; return c; };
 
   let open = null; // karta nagłówka, do której trafia wszystko aż do następnej sekcji
+  let bar = null; // kolejne przełączniki obok siebie w jednym pasku (mniej wierszy filtrów)
   for (const n of Array.from(root.childNodes)) {
     if (n.nodeType === 3 && !n.textContent.trim()) { n.remove(); continue; }
+    if (isBar(n)) {
+      if (!bar) { bar = document.createElement('div'); bar.className = 'ads-toolbar'; root.insertBefore(bar, n); }
+      bar.appendChild(n); open = null; continue;
+    }
+    bar = null;
     if (isSection(n)) {
       const header = /margin-top/.test(n.getAttribute('style')); // nagłówek listy; sama treść jest dalej
+      const span = ['ads-span', 'ads-span2'].filter((k) => n.classList.contains(k)); // pełny ekran: karta na 2 kolumny / całą szerokość
       strip(n);
       const c = card();
+      for (const k of span) c.classList.add(k);
       root.insertBefore(c, n);
       if (header) { n.className = 'ads-cardh'; c.appendChild(n); open = c; } else { while (n.firstChild) c.appendChild(n.firstChild); n.remove(); open = null; }
     } else if (n.nodeType === 1 && n.classList.contains('ads-card')) open = null;
-    else if (isBar(n) || (n.nodeType === 1 && (n.id || n.classList.contains('ads-empty')))) open = null;
+    else if (n.nodeType === 1 && (n.id || n.classList.contains('ads-empty') || n.classList.contains('ads-ctx'))) open = null;
     else {
       if (!open) { open = card(); root.insertBefore(open, n); } // luźny tekst też dostaje kartę
       open.appendChild(n);
     }
   }
+  for (const c of Array.from(root.querySelectorAll('section.ads-card'))) uiFold(c);
+  // wszystko w jednym kontenerze: na pełnym ekranie to on dzieli treść na kolumny (przewija się body, nie kolumny)
+  const cols = document.createElement('div');
+  cols.className = 'ads-cols';
+  while (root.firstChild) cols.appendChild(root.firstChild);
+  root.appendChild(cols);
   for (const c of root.querySelectorAll('.ads-card')) uiTiles(c);
+  uiTips(root);
   for (const s of root.querySelectorAll('svg:not(.ads-i)')) {
     const w = parseFloat(s.getAttribute('width')), h = parseFloat(s.getAttribute('height'));
     if (w && h && !s.hasAttribute('viewBox')) s.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
     s.classList.add('ads-fit');
   }
+}
+
+/**
+ * Karta z nagłówkiem listy („Ostatnie legi:”, „Per double…:”) → zwijana sekcja <details>.
+ * W nagłówku liczba pozycji i strzałka. Listy historii („Ostatnie …”) rosną z czasem, więc są
+ * domyślnie zwinięte; pozostałe rozwinięte. Wybór użytkownika zapamiętany (adstats-ui-v1, fold).
+ */
+function uiFold(c) {
+  const h = c.firstElementChild;
+  if (!h || h.className !== 'ads-cardh') return;
+  const label = h.textContent.trim().replace(/:\s*$/, '');
+  const rows = c.querySelectorAll('tr td:first-child').length || c.children.length - 1;
+  // osobno dla okienka i pełnego ekranu (na pełnym ekranie domyślnie wszystko rozwinięte)
+  const key = (typeof activeId === 'string' ? activeId : '') + '|' + label.replace(/\s*\(.*$/, '') + (uiIsWide() ? '|w' : '');
+  const saved = (uiPrefs().fold || {})[key];
+  const d = document.createElement('details');
+  d.className = 'ads-card ads-fold' + ['ads-span', 'ads-span2'].filter((k) => c.classList.contains(k)).map((k) => ' ' + k).join('');
+  d.open = saved != null ? saved : uiIsWide() || !/^Ostatni/.test(label); // pełny ekran: miejsca dość, wszystko rozwinięte
+  const s = document.createElement('summary');
+  s.className = 'ads-cardh';
+  s.innerHTML = '<span class="t">' + esc(label) + '</span>' + (rows > 0 ? '<span class="n">' + rows + '</span>' : '') + icon('chev', 16);
+  d.appendChild(s);
+  h.remove();
+  while (c.firstChild) d.appendChild(c.firstChild);
+  c.replaceWith(d);
+  d.addEventListener('toggle', () => { const p = uiPrefs(); p.fold = Object.assign({}, p.fold, { [key]: d.open }); uiSavePrefs(p); });
 }
 
 /** W karcie: linie złożone wyłącznie z „Etykieta: <b>wartość</b> [dopisek]” (oddzielone „ · ”) → siatka kafelków. */
@@ -1176,6 +1404,72 @@ function uiTileParts(line) {
   return out;
 }
 
+// ---------- podpowiedzi (dymki) ----------
+// Moduły zostawiają zwykłe podpowiedzi: atrybut title (wiersze, słupki) albo <title> w SVG (punkty wykresu, pola tarczy).
+// uiTips zamienia je na data-tip i jeden wspólny dymek z animacją; pierwsza linia pogrubiona, \n = nowa linia.
+// Wykres liniowy: dymek z najbliższym punktem (po osi X), podświetlenie punktu i pionowa linia pomocnicza.
+
+let uiTipEl = null;
+function uiTipShow(text, x, y) {
+  if (!uiTipEl) { uiTipEl = document.createElement('div'); uiTipEl.id = 'ads-tip'; document.body.appendChild(uiTipEl); }
+  const lines = String(text).split('\n');
+  uiTipEl.innerHTML = '<b>' + esc(lines[0]) + '</b>' + esc(lines.slice(1).join('\n'));
+  const r = uiTipEl.getBoundingClientRect();
+  const left = Math.min(window.innerWidth - r.width - 8, Math.max(8, x - r.width / 2));
+  const top = y - r.height - 12 < 8 ? y + 16 : y - r.height - 12;
+  uiTipEl.style.left = left + 'px';
+  uiTipEl.style.top = top + 'px';
+  uiTipEl.classList.add('on');
+}
+function uiTipHide() { if (uiTipEl) uiTipEl.classList.remove('on'); }
+
+function uiTips(root) {
+  // <title> w SVG i atrybut title → data-tip (bez systemowego dymka przeglądarki)
+  for (const t of Array.from(root.querySelectorAll('svg title'))) { t.parentNode.setAttribute('data-tip', t.textContent.replace(/: /, '\n')); t.remove(); }
+  for (const el of Array.from(root.querySelectorAll('[title]'))) {
+    if (el.closest('button, label, summary')) continue; // przyciski zostawiają zwykły title
+    el.setAttribute('data-tip', el.getAttribute('title'));
+    el.removeAttribute('title');
+  }
+  // wykresy liniowe: najbliższy punkt po osi X
+  for (const svg of root.querySelectorAll('svg')) {
+    const dots = Array.from(svg.querySelectorAll('circle[data-tip]'));
+    if (!svg.querySelector('polyline') || dots.length < 2) continue;
+    svg.classList.add('ads-chart');
+    for (const d of dots) { const [date, ...rest] = d.getAttribute('data-tip').split('\n'); if (rest.length) d.setAttribute('data-tip', rest.join(' ') + '\n' + date); } // wartość na górze
+    const guide = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    guide.setAttribute('class', 'ads-guide');
+    guide.style.display = 'none';
+    svg.insertBefore(guide, svg.firstChild);
+    let hot = null;
+    svg.addEventListener('mousemove', (e) => {
+      let best = null, bd = Infinity;
+      for (const d of dots) { const b = d.getBoundingClientRect(), dx = Math.abs(b.left + b.width / 2 - e.clientX); if (dx < bd) { bd = dx; best = d; } }
+      if (!best) return;
+      if (hot !== best) { if (hot) hot.classList.remove('ads-hot'); hot = best; hot.classList.add('ads-hot'); }
+      const vb = svg.viewBox.baseVal, cx = best.getAttribute('cx');
+      guide.setAttribute('x1', cx); guide.setAttribute('x2', cx); guide.setAttribute('y1', 0); guide.setAttribute('y2', vb && vb.height ? vb.height - 16 : 130);
+      guide.style.display = '';
+      const b = best.getBoundingClientRect();
+      uiTipShow(best.getAttribute('data-tip'), b.left + b.width / 2, b.top);
+    });
+    svg.addEventListener('mouseleave', () => { if (hot) hot.classList.remove('ads-hot'); hot = null; guide.style.display = 'none'; uiTipHide(); });
+  }
+  if (root.dataset.adsTips) return; // nasłuch raz na kontener
+  root.dataset.adsTips = '1';
+  root.addEventListener('mouseover', (e) => {
+    const el = e.target.closest && e.target.closest('[data-tip]');
+    if (!el || !root.contains(el) || el.closest('svg.ads-chart')) return;
+    const b = el.getBoundingClientRect();
+    uiTipShow(el.getAttribute('data-tip'), b.left + b.width / 2, b.top);
+  });
+  root.addEventListener('mouseout', (e) => {
+    const el = e.target.closest && e.target.closest('[data-tip]');
+    if (el && !el.contains(e.relatedTarget) && !el.closest('svg.ads-chart')) uiTipHide();
+  });
+  root.addEventListener('scroll', uiTipHide, { passive: true });
+}
+
 // ===== src/core/ui.js =====
 // ---------------------------------------------------------------------------
 // core/ui.js – przycisk „📊 Autodarts Stats”, panel z zakładkami, opcje modułów, komunikat (toast)
@@ -1186,7 +1480,7 @@ function uiTileParts(line) {
 
 const UI_KEY = 'adstats-ui-v1'; // { tab, opts: { <moduleId>: {…} } } – tylko wygoda, może zniknąć
 const UI_SYNC_MIN_GAP_MS = 60 * 1000;
-let uiPanel, uiBody, uiStatus, uiTabs, uiRefresh, uiGear, welcomeOn = false, statusDone = false, activeId = null, uiLastSyncAt = 0;
+let uiPanel, uiBody, uiStatus, uiTabs, uiRefresh, uiGear, uiFullBtn, uiWideNow = false, welcomeOn = false, statusDone = false, activeId = null, uiLastSyncAt = 0;
 
 function uiPrefs() { try { return JSON.parse(localStorage.getItem(UI_KEY)) || {}; } catch (e) { return {}; } }
 function uiSavePrefs(p) { try { localStorage.setItem(UI_KEY, JSON.stringify(p)); } catch (e) { /* ignore */ } }
@@ -1212,6 +1506,7 @@ function ensureUI() {
     '<div class="ads-head"><div class="ads-title">' + icon('logo', 22) + 'Autodarts Stats</div>' +
     '<button class="ads-hb" id="adstats-refresh" title="Pobierz nowe mecze">' + icon('refresh', 16) + '<span class="t">Odśwież</span></button>' +
     '<button class="ads-hb" id="adstats-settings" title="Ustawienia, kopia zapasowa, dane">' + icon('gear', 16) + '<span class="t">Ustawienia</span></button>' +
+    '<button class="ads-hb" id="adstats-full"></button>' +
     '<button class="ads-hb" id="adstats-close" title="Zamknij" aria-label="Zamknij">' + icon('close', 16) + '</button></div>' +
     '<div id="adstats-tabs"><div class="ads-groups"></div><div class="ads-subs"></div></div>' +
     '<div id="adstats-status" role="status" style="display:none"></div>' +
@@ -1226,6 +1521,17 @@ function ensureUI() {
   uiTabs = uiPanel.querySelector('#adstats-tabs');
   uiRefresh = uiPanel.querySelector('#adstats-refresh');
   uiGear = uiPanel.querySelector('#adstats-settings');
+  uiFullBtn = uiPanel.querySelector('#adstats-full');
+  uiFullBtn.onclick = () => setFull(!uiPanel.classList.contains('ads-full'));
+  setFull(!!uiPrefs().full, true);
+  // pełny ekran: po zmianie szerokości okna przerysuj, jeśli zmienił się układ (wąski / szeroki)
+  let rz = 0;
+  window.addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => {
+    const mod = modules.find((m) => m.id === activeId);
+    if (!mod || uiPanel.style.display === 'none') return;
+    drawTabs(mod);
+    if (uiIsWide() !== uiWideNow) renderModule(mod);
+  }, 250); });
 
   const groups = uiTabs.querySelector('.ads-groups');
   for (const g of UI_GROUPS) {
@@ -1241,7 +1547,12 @@ function ensureUI() {
   uiGear.onclick = () => selectTab(activeId === 'settings' ? uiLastTab() : 'settings');
   uiPanel.querySelector('#adstats-close').onclick = () => closePanel();
   // Esc tylko, gdy fokus jest w panelu – nie przeszkadza oknom Autodarts
-  uiPanel.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); closePanel(); btn.focus(); } });
+  // w pełnym ekranie Esc najpierw wraca do okienka
+  uiPanel.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    e.stopPropagation();
+    if (uiPanel.classList.contains('ads-full')) { setFull(false); uiFullBtn.focus(); } else { closePanel(); btn.focus(); }
+  });
 
   // przełączniki (data-ads-set) i akcje modułów (data-ads-action / data-ads-change)
   uiBody.addEventListener('click', (e) => {
@@ -1271,7 +1582,7 @@ function openPanel() {
 
 async function doOpenPanel() {
   ensureUI();
-  uiPanel.style.display = 'flex';
+  uiPanel.style.display = '';
   let acct;
   try {
     if (!accountId) setStatus('Sprawdzam logowanie…');
@@ -1286,12 +1597,40 @@ async function doOpenPanel() {
 
 function closePanel() { uiPanel.style.display = 'none'; }
 
-const groupModules = (gid) => modules.filter((m) => m.id !== 'settings' && (UI_GROUPS.some((g) => g.id === m.group) ? m.group : 'other') === gid);
+/**
+ * Pełny ekran: ten sam HTML i logika, inny układ z CSS (menu z boku, karty w kolumnach 1–3 zależnie od szerokości).
+ * Wybór zapamiętany w adstats-ui-v1 (per przeglądarka). Moduły dostają ctx.wide (szeroka treść) i mogą wtedy dołożyć szczegóły.
+ */
+function setFull(on, init) {
+  uiPanel.classList.toggle('ads-full', on);
+  uiFullBtn.innerHTML = icon(on ? 'shrink' : 'expand', 16) + '<span class="t">' + (on ? 'Okienko' : 'Pełny ekran') + '</span>';
+  uiFullBtn.title = on ? 'Wróć do okienka (Esc)' : 'Pokaż na całym ekranie';
+  uiFullBtn.setAttribute('aria-pressed', String(on));
+  if (init) return;
+  uiSavePrefs(Object.assign(uiPrefs(), { full: on }));
+  const mod = modules.find((m) => m.id === activeId);
+  if (mod) { drawTabs(mod); if (uiPanel.style.display !== 'none') renderModule(mod); }
+}
 
-/** Ostatnio oglądana zakładka statystyk (nie ustawienia). */
+/** Szeroka treść (pełny ekran na komputerze / tablecie poziomo): moduły pokazują dodatkowe szczegóły. */
+const uiIsWide = () => !!uiPanel && uiPanel.classList.contains('ads-full') && (uiBody.clientWidth || window.innerWidth) >= 700; // od 2 kolumn
+
+const uiGroupOf = (m) => (UI_GROUPS.some((g) => g.id === m.group) ? m.group : 'other');
+const groupModules = (gid) => modules.filter((m) => m.id !== 'settings' && uiGroupOf(m) === gid);
+
+/** Grupa ukryta w Ustawieniach → „Widoczne zakładki” (dane nadal się pobierają i liczą). */
+function uiGroupHidden(gid) { const h = getSetting('hiddenGroups'); return Array.isArray(h) && h.indexOf(gid) >= 0; }
+/** Grupy z modułami, które nie są ukryte (kolejność menu). */
+const uiVisibleGroups = () => UI_GROUPS.filter((g) => groupModules(g.id).length && !uiGroupHidden(g.id));
+
+/** Ostatnio oglądana zakładka statystyk (nie ustawienia), z widocznej grupy. */
 function uiLastTab() {
   const saved = uiPrefs().tab;
-  return modules.some((m) => m.id === saved && m.id !== 'settings') ? saved : 'x01sessions';
+  const ok = (id) => modules.some((m) => m.id === id && m.id !== 'settings' && !uiGroupHidden(uiGroupOf(m)));
+  if (ok(saved)) return saved;
+  if (ok('x01sessions')) return 'x01sessions';
+  const g = uiVisibleGroups()[0];
+  return g ? groupModules(g.id)[0].id : 'settings';
 }
 
 function selectTab(id) {
@@ -1300,7 +1639,7 @@ function selectTab(id) {
   activeId = id;
   if (id !== 'settings') {
     const p = uiPrefs();
-    const gid = UI_GROUPS.some((g) => g.id === mod.group) ? mod.group : 'other';
+    const gid = uiGroupOf(mod);
     uiSavePrefs(Object.assign(p, { tab: id, last: Object.assign({}, p.last, { [gid]: id }) }));
   }
   drawTabs(mod);
@@ -1312,13 +1651,16 @@ function selectTab(id) {
 /** Zaznacza grupę i rysuje jej podzakładki (gdy jest ich więcej niż jedna). */
 function drawTabs(mod) {
   const isSet = mod.id === 'settings';
-  const gid = isSet ? null : UI_GROUPS.some((g) => g.id === mod.group) ? mod.group : 'other';
-  for (const t of uiTabs.querySelectorAll('.ads-group')) { t.classList.toggle('on', t.dataset.group === gid); t.setAttribute('aria-pressed', String(t.dataset.group === gid)); }
+  const gid = isSet ? null : uiGroupOf(mod);
+  for (const t of uiTabs.querySelectorAll('.ads-group')) { t.style.display = uiGroupHidden(t.dataset.group) ? 'none' : ''; t.classList.toggle('on', t.dataset.group === gid); t.setAttribute('aria-pressed', String(t.dataset.group === gid)); }
   uiGear.classList.toggle('on', isSet);
   uiGear.setAttribute('aria-pressed', String(isSet));
   const subs = uiTabs.querySelector('.ads-subs');
   const list = gid ? groupModules(gid) : [];
   subs.style.display = list.length > 1 ? 'flex' : 'none';
+  // pełny ekran: podzakładki pod aktywną grupą w bocznym menu; okienko: pasek pod grupami
+  const active = uiTabs.querySelector('.ads-group.on');
+  if (uiPanel.classList.contains('ads-full') && window.innerWidth > 760 && active) active.after(subs); else uiTabs.appendChild(subs);
   const focused = subs.contains(document.activeElement) ? mod.id : null;
   subs.innerHTML = '';
   for (const m of list) {
@@ -1364,6 +1706,7 @@ function setModuleOpt(id, k, v) {
  *   ctx.buttons(key, aktualna, [{ v, label }]) – HTML przełącznika; klik zapisuje opcję i renderuje ponownie
  *   ctx.rerender() – ponowny render aktywnej zakładki
  *   ctx.setStatus(text, color)
+ *   ctx.wide – pełny ekran z szeroką treścią: można dołożyć szczegóły (liczone tylko wtedy)
  */
 function moduleCtx(mod) {
   const opts = moduleOpts(mod.id);
@@ -1373,6 +1716,7 @@ function moduleCtx(mod) {
       '<button class="ads-tab' + (String(o.v) === String(cur) ? ' on' : '') + '" data-ads-set="' + esc(k) + '" data-ads-val="' + esc(o.v) + '">' + esc(o.label) + '</button>').join('') + '</div>',
     rerender: () => renderModule(mod),
     setStatus,
+    wide: uiIsWide(),
   };
 }
 
@@ -1389,6 +1733,7 @@ async function renderModule(mod) {
     else if (mod.index) data = await rawIndex(acct);
     else if (mod.raw) data = await rawAll(acct, mod.variants || null);
     else data = null;
+    uiWideNow = uiIsWide();
     const html = await mod.render(data, moduleCtx(mod));
     if (accountId !== acct) return;
     if (seq === renderSeq && activeId === mod.id) {
@@ -1492,7 +1837,7 @@ function welcomeText() {
   const li = (i, t) => '<div style="display:flex;gap:6px;margin-top:4px"><span>' + i + '</span><span>' + t + '</span></div>';
   return '<div>Nieoficjalny dodatek ze statystykami Twoich meczów. Nie jest powiązany z Autodarts.</div>' +
     h('Co robi') +
-    '<div>Pobiera historię Twoich meczów i liczy z niej statystyki: X01, Bob\'s 27, Random Checkout, mapę rzutów i aktywność.</div>' +
+    '<div>Pobiera historię Twoich meczów i liczy z niej statystyki: X01, Bob\'s 27, Random Checkout, mapę rzutów i aktywność. Trener podpowiada z tych danych, co ćwiczyć (liczy na miejscu, bez dodatkowych zapytań).</div>' +
     h('Twoje dane') +
     li('✅', 'Łączy się tylko z Autodarts i tylko odczytuje. Niczego nie zmienia na Twoim koncie.') +
     li('✅', 'Autor nie dostaje Twoich danych. Bez własnego serwera, reklam i śledzenia.') +
@@ -1601,7 +1946,7 @@ async function autoSyncNow() {
   const cache = await loadCache(acct);
   const lines = [];
   for (const mod of modules) {
-    if (!mod.summary || !mod.extract) continue;
+    if (!mod.summary || !mod.extract || uiGroupHidden(uiGroupOf(mod))) continue;
     try {
       const all = moduleMatches(cache, mod);
       if (!all.some((m) => ids.indexOf(m.id) >= 0)) continue;
@@ -1763,7 +2108,7 @@ function x01PickGroup(legs, ctx) {
   return {
     key: cur,
     legs: legs.filter((l) => l.key === cur),
-    html: keys.length > 1 ? ctx.buttons('g', cur, keys.map((k) => ({ v: k, label: k + ' (' + counts[k] + ')' }))) : '<div style="color:#9ca3af;font-size:12px">' + esc(cur || '') + '</div>',
+    html: keys.length > 1 ? ctx.buttons('g', cur, keys.map((k) => ({ v: k, label: k + ' (' + counts[k] + ')' }))) : '<div class="ads-ctx">' + esc(cur || '') + '</div>',
   };
 }
 
@@ -1811,7 +2156,8 @@ registerModule({
     };
   },
 
-  render(matches) {
+  render(matches, ctx) {
+    const wide = !!(ctx && ctx.wide); // pełny ekran: inny układ, te same obliczenia
     // wszystkie legi z wynikiem liczbowym, chronologicznie; grupy po ustawieniach order · mode
     const legs = [];
     for (const m of matches) for (const l of m.data.legs) if (typeof l.score === 'number') legs.push(l);
@@ -1830,6 +2176,17 @@ registerModule({
       const scores = g.map((l) => l.score);
       const best = g.reduce((a, b) => (b.score > a.score ? b : a));
       const last10 = scores.slice(-10);
+      if (wide) {
+        html += uiCard(k + ' · ' + g.length + ' legów', 'bobs',
+          uiBig(best.score, 'rekord (' + fmtDate(best.at) + ')') +
+          '<div style="margin-top:6px">Średnia ost. 10: <b>' + avg(last10) + '</b> · ogółem: <b>' + avg(scores) + '</b> · Ostatni wynik: <b>' + scores[scores.length - 1] + '</b></div>' +
+          bobsTrend(scores) +
+          lineChart(g.slice(-100).map((l) => ({ v: l.score, at: l.at })), {
+            refs: [{ v: 0, color: '#7f1d1d' }, { v: 27, color: '#6b7280' }], roll: 5, best: 'max', width: 640, height: 230,
+            labels: { value: 'wynik lega', roll: 'średnia z 5', best: 'rekord' },
+          }) + (g.length > 100 ? '<div style="color:#9ca3af;font-size:11px">wykres: ostatnie 100 legów</div>' : ''), 'ads-span2');
+        continue;
+      }
       html += '<div style="margin:10px 0;padding-top:8px;border-top:1px solid #333">' +
         '<div style="color:#9ca3af;font-size:12px">' + esc(k) + ' · ' + g.length + ' legów</div>' +
         '<div style="font-size:26px;font-weight:700;color:#22c55e">' + best.score + '</div>' +
@@ -1843,6 +2200,10 @@ registerModule({
           labels: { value: 'wynik lega', roll: 'średnia z 5', best: 'rekord' },
         }) +
         (g.length > 100 ? '<div style="color:#9ca3af;font-size:11px">wykres: ostatnie 100 legów</div>' : '') + '</div>';
+    }
+    if (wide) {
+      return html + uiCard('Ostatnie legi', 'act', '<table><tr><th>Data</th><th>Ustawienia</th><th>Wynik</th></tr>' +
+        legs.slice(-20).reverse().map((l) => '<tr><td>' + fmtDate(l.at) + '</td><td style="color:#9ca3af">' + esc((l.order || '?') + ' · ' + (l.mode || '?')) + '</td><td><b style="color:' + (l.score < 0 ? '#f87171' : '#22c55e') + '">' + l.score + '</b></td></tr>').join('') + '</table>');
     }
     html += '<div style="margin-top:8px;padding-top:8px;border-top:1px solid #333;font-size:12px;color:#9ca3af">Ostatnie legi:</div>';
     html += legs.slice(-10).reverse().map((l) => '<div style="display:flex;justify-content:space-between;font-size:12px"><span>' + fmtDate(l.at) + '</span><b>' + l.score + '</b></div>').join('');
@@ -1927,12 +2288,20 @@ registerModule({
     let html = ctx.buttons('n', range, [{ v: 'all', label: 'wszystkie (' + legs.length + ')' }, { v: '10', label: 'ost. 10 legów' }, { v: '5', label: 'ost. 5' }]);
     html += uiBox(
       uiBig(pct(totD ? (totH / totD) * 100 : null), 'trafienia w double (' + totH + '/' + totD + ' lotek, ' + sel.length + ' legów)') +
-      (weakest.length ? '<div style="margin-top:6px">Najsłabsze: ' + weakest.map((n) => '<b>' + name(n) + '</b> ' + pct(rate(t[n]))).join(' · ') + '</div>' : ''));
+      (weakest.length ? '<div style="margin-top:6px">Najsłabsze: ' + weakest.map((n) => '<b>' + name(n) + '</b> ' + pct(rate(t[n]))).join(' · ') + '</div>' : '') +
+      (ctx.wide ? bobsDblWide(nums, t, rate, name, sel.length) : ''));
+    if (ctx.wide) {
+      // pełny ekran: tarcza z % trafień na każdym polu (Bob's 27)
+      const st = {};
+      for (const n of nums) st[n] = { h: t[n].h, a: t[n].d };
+      html += uiCard('Tarcza skuteczności', 'map', '<div class="ads-sticky">' + boardDoublesSvg(st, 320) +
+        '<div style="font-size:11px;color:#9ca3af;text-align:center">liczba = % trafień · kolor względem Twojej średniej · najedź na pole</div></div>');
+    }
     html += '<div style="margin-top:8px;padding-top:8px;border-top:1px solid #333;font-size:12px;color:#9ca3af">% trafień per double' + (range !== 'all' ? ' (▲▼ vs wszystkie legi)' : '') + ':</div>' +
       nums.map((n) => {
         const r = rate(t[n]);
         const d = range !== 'all' && tAll[n] ? r - rate(tAll[n]) : null;
-        return '<div style="display:flex;align-items:center;gap:6px;font-size:12px"><span style="width:34px;color:#9ca3af">' + name(n) + '</span>' +
+        return '<div title="' + esc(name(n) + '\nTrafienia: ' + t[n].h + ' z ' + t[n].d + ' lotek (' + pct(r) + ')' + (tAll[n] && range !== 'all' ? '\nWszystkie legi: ' + pct(rate(tAll[n])) : '') + (weakest.includes(n) ? '\nJedno z najsłabszych pól' : '')) + '" style="display:flex;align-items:center;gap:6px;font-size:12px"><span style="width:34px;color:#9ca3af">' + name(n) + '</span>' +
           '<span style="flex:1;background:#1f2937;height:10px;border-radius:3px"><span style="display:block;height:10px;border-radius:3px;background:' + (weakest.includes(n) ? '#f87171' : '#22c55e') + ';width:' + ((r || 0) / maxR) * 100 + '%"></span></span>' +
           '<b style="width:44px;text-align:right">' + pct(r) + '</b><span style="width:30px;text-align:right;color:#9ca3af">' + t[n].h + '/' + t[n].d + '</span>' +
           (d != null ? '<span style="width:52px;text-align:right">' + uiDelta(d) + '</span>' : '') + '</div>';
@@ -1969,6 +2338,16 @@ function bobsRounds(g, meId) {
   return out;
 }
 
+/** Pełny ekran: dodatkowe liczby pod podsumowaniem (najlepsze pola, kafelki). */
+function bobsDblWide(nums, t, rate, name, legsN) {
+  const best = nums.filter((n) => t[n].d >= 6).sort((a, b) => rate(t[b]) - rate(t[a])).slice(0, 3);
+  const zero = nums.filter((n) => t[n].d >= 6 && !t[n].h);
+  const h = nums.reduce((a, n) => a + t[n].h, 0), d = nums.reduce((a, n) => a + t[n].d, 0);
+  return (best.length ? '<div>Najlepsze: ' + best.map((n) => '<b style="color:#22c55e">' + name(n) + '</b> ' + pct(rate(t[n]))).join(' · ') + '</div>' : '') +
+    '<div>Legi: <b>' + legsN + '</b> · Trafienia: <b>' + h + '</b> · Lotki: <b>' + d + '</b></div>' +
+    '<div>Na rundę: <b>' + fx((h / Math.max(1, legsN * nums.length)) * 1, 2) + '</b> trafień · Pola bez trafienia: <b>' + zero.length + '</b>' + (zero.length ? ' ' + zero.map(name).join(', ') : '') + '</div>';
+}
+
 // ===== src/modules/x01sessions.js =====
 // ---------------------------------------------------------------------------
 // modules/x01sessions.js – X01: średnia per sesja (sesja = legi z przerwą ≤ 90 min)
@@ -1995,19 +2374,35 @@ registerModule({
     const prev5 = sessions.slice(-6, -1);
     const prevAvg = prev5.length ? prev5.reduce((a, x) => a + x.avg, 0) / prev5.length : null;
 
-    let html = g.html;
-    html += uiBox(
-      uiBig(fx(best.avg), 'najlepsza sesja (' + fmtDate(best.at) + ', ' + best.n + ' legów)') +
-      '<div style="margin-top:6px">Średnia ogółem: <b>' + fx(x01Avg(g.legs)) + '</b> · First 9: <b>' + fx(x01F9(g.legs)) + '</b></div>' +
+    const chart = (n, w, h) => lineChart(sessions.slice(-n).map((x) => ({ v: Math.round(x.avg * 10) / 10, at: x.at })), {
+      roll: 5, best: 'max', width: w, height: h, labels: { value: 'średnia sesji', roll: 'średnia z 5 sesji', best: 'najlepsza' },
+    }) + (sessions.length > n ? '<div style="color:#9ca3af;font-size:11px">wykres: ostatnie ' + n + ' sesji</div>' : '');
+    const stats = '<div style="margin-top:6px">Średnia ogółem: <b>' + fx(x01Avg(g.legs)) + '</b> · First 9: <b>' + fx(x01F9(g.legs)) + '</b></div>' +
       '<div>Ostatnia sesja: <b>' + fx(last.avg) + '</b>' + (prevAvg != null ? ' vs średnia 5 poprzednich ' + fx(prevAvg) + ' ' + uiDelta(last.avg - prevAvg) : '') + '</div>' +
-      '<div style="color:#9ca3af;font-size:12px">' + sessions.length + ' sesji · ' + g.legs.length + ' legów · sesja = przerwa ≤ ' + getSetting('sessionGapMin') + ' min</div>' +
-      lineChart(sessions.slice(-60).map((x) => ({ v: Math.round(x.avg * 10) / 10, at: x.at })), {
-        roll: 5, best: 'max', labels: { value: 'średnia sesji', roll: 'średnia z 5 sesji', best: 'najlepsza' },
-      }) +
-      (sessions.length > 60 ? '<div style="color:#9ca3af;font-size:11px">wykres: ostatnie 60 sesji</div>' : ''));
+      '<div style="color:#9ca3af;font-size:12px">' + sessions.length + ' sesji · ' + g.legs.length + ' legów · sesja = przerwa ≤ ' + getSetting('sessionGapMin') + ' min</div>';
+    let html = g.html;
+
+    if (ctx.wide) {
+      // pełny ekran: podsumowanie | duży wykres (2 kolumny) | pełna tabela sesji
+      const wins = g.legs.filter((l) => l.won).length;
+      html += uiCard('Najlepsza sesja', 'x01', uiBig(fx(best.avg), fmtDate(best.at) + ', ' + best.n + ' legów') +
+        stats.replace(/<div style="color:#9ca3af;font-size:12px">.*$/, '') +
+        '<div>Wygrane legi: <b>' + wins + '/' + g.legs.length + '</b> ' + pct((wins / g.legs.length) * 100) + '</div>' +
+        '<div style="color:#9ca3af;font-size:12px">' + sessions.length + ' sesji · sesja = przerwa ≤ ' + getSetting('sessionGapMin') + ' min</div>');
+      if (sessions.length >= 2) html += uiCard('Średnia sesji w czasie', 'other', chart(120, 640, 230), 'ads-span2');
+      html += uiCard('Ostatnie sesje', 'act',
+        '<table><tr><th>Start</th><th>Legi</th><th>Wygrane</th><th>Średnia</th><th>vs ogółem</th><th>First 9</th><th>CO%</th></tr>' +
+        sessions.slice(-30).reverse().map((x) => '<tr><td>' + fmtDateTime(x.at) + '</td><td>' + x.n + '</td><td>' + x.won + uiMeter(x.won / x.n) + '</td><td><b>' + fx(x.avg) + '</b></td>' +
+          '<td>' + uiDelta(x.avg - x01Avg(g.legs)) + '</td><td>' + fx(x.f9) + '</td><td>' + pct(x.co) + '</td></tr>').join('') + '</table>', 'ads-span');
+      return html;
+    }
+
+    html += uiBox(
+      uiBig(fx(best.avg), 'najlepsza sesja (' + fmtDate(best.at) + ', ' + best.n + ' legów)') + stats + chart(60));
     html += '<div style="margin-top:8px;padding-top:8px;border-top:1px solid #333;font-size:12px;color:#9ca3af">Ostatnie sesje:</div>' +
-      '<table><tr><th>Start</th><th>Legi (W)</th><th>Śr.</th><th>F9</th><th>CO%</th></tr>' +
-      sessions.slice(-12).reverse().map((x) => '<tr><td>' + fmtDateTime(x.at) + '</td><td>' + x.n + ' (' + x.won + ')</td><td><b>' + fx(x.avg) + '</b></td><td>' + fx(x.f9) + '</td><td>' + pct(x.co) + '</td></tr>').join('') +
+      '<table><tr><th>Sesja</th><th>Śr. <small>F9</small></th><th>CO%</th></tr>' +
+      sessions.slice(-12).reverse().map((x) => '<tr title="' + esc('Sesja ' + fmtDateTime(x.at) + '\nLegi: ' + x.n + ', wygrane ' + x.won + ' (' + pct((x.won / x.n) * 100) + ')\nŚrednia: ' + fx(x.avg) + ' · First 9: ' + fx(x.f9) + '\nCheckout: ' + pct(x.co)) + '"><td>' + fmtDateTime(x.at) + '<small>' + x.n + ' legów · ' + x.won + ' wygr.</small></td>' +
+        '<td><b>' + fx(x.avg) + '</b><small>F9 ' + fx(x.f9) + '</small></td><td>' + pct(x.co) + '</td></tr>').join('') +
       '</table>';
     return html;
   },
@@ -2061,14 +2456,16 @@ registerModule({
     const hiCo = finished.reduce((a, l) => (!a || l.finPts > a.finPts ? l : a), null);
     const last50 = legs.slice(-50);
 
-    html += uiBox(
-      uiBig(pct(x01Co(legs)), 'checkout % ogółem (' + legs.reduce((a, l) => a + (l.coHit || 0), 0) + '/' + legs.reduce((a, l) => a + (l.co || 0), 0) + ')') +
+    const coChart = (w, h) => lineChart(sessions.slice(-(ctx.wide ? 120 : 60)).map((x) => ({ v: Math.round(x.co * 10) / 10, at: x.at })), {
+      roll: 5, best: 'max', width: w, height: h, fmtValue: (v) => v + '%', labels: { value: 'CO% sesji', roll: 'średnia z 5 sesji', best: 'najlepsza' },
+    });
+    const sum = uiBig(pct(x01Co(legs)), 'checkout % ogółem (' + legs.reduce((a, l) => a + (l.coHit || 0), 0) + '/' + legs.reduce((a, l) => a + (l.co || 0), 0) + ')') +
       '<div style="margin-top:6px">Ostatnie 50 legów: <b>' + pct(x01Co(last50)) + '</b></div>' +
       (hiCo ? '<div>Najwyższy checkout: <b>' + hiCo.finPts + '</b> (' + esc(hiCo.fin) + ', ' + fmtDate(hiCo.at) + ')</div>' : '') +
-      (finished.length ? '<div>Średni checkout: <b>' + fx(mean(finished.map((l) => l.finPts))) + '</b></div>' : '') +
-      lineChart(sessions.slice(-60).map((x) => ({ v: Math.round(x.co * 10) / 10, at: x.at })), {
-        roll: 5, best: 'max', fmtValue: (v) => v + '%', labels: { value: 'CO% sesji', roll: 'średnia z 5 sesji', best: 'najlepsza' },
-      }));
+      (finished.length ? '<div>Średni checkout: <b>' + fx(mean(finished.map((l) => l.finPts))) + '</b></div>' : '');
+    const wch = ctx.wide ? coChart(640, 230) : '';
+    if (ctx.wide) html += uiCard('Checkout', 'rc', sum) + (wch ? uiCard('CO% sesji w czasie', 'other', wch, 'ads-span2') : ''); // pusty wykres (< 2 sesji) = bez karty
+    else html += uiBox(sum + coChart());
 
     // doubles: kończące legi + próby/trafienia z rzutów
     const dbl = {};
@@ -2077,9 +2474,22 @@ registerModule({
       if (l.fin) (dbl[l.fin] || (dbl[l.fin] = { a: 0, h: 0, f: 0 })).f++;
     }
     const rows = Object.keys(dbl).filter((k) => dbl[k].a || dbl[k].f).sort((a, b) => dbl[b].f - dbl[a].f || dbl[b].a - dbl[a].a);
+    if (ctx.wide) {
+      // pełny ekran: tarcza ze skutecznością na każdym doublu + pełna tabela obok
+      const st = {};
+      for (const k of Object.keys(dbl)) { const n = k === 'DB' ? 25 : +k.slice(1); if (n && dbl[k].a) st[n] = { h: dbl[k].h, a: dbl[k].a }; }
+      html += uiCard('Skuteczność na doublach', 'map', '<div class="ads-sticky">' + boardDoublesSvg(st, 320) +
+        '<div style="font-size:11px;color:#9ca3af;text-align:center">liczba = % trafień · kolor względem Twojej średniej: <span style="color:#ef4444">●</span> słabiej <span style="color:#facc15">●</span> średnio <span style="color:#22c55e">●</span> lepiej · najedź na pole</div></div>');
+      const avgR = x01Co(legs) / 100;
+      html += uiCard('Doubles, na których kończę', 'rc',
+        '<table><tr><th>Pole</th><th>Zakończenia</th><th>Próby</th><th>Trafione</th><th>Skuteczność</th></tr>' +
+        rows.slice(0, 21).map((k) => { const d = dbl[k]; return '<tr><td>' + esc(k) + '</td><td><b>' + d.f + '</b></td><td>' + d.a + '</td><td>' + d.h + '</td><td>' + (d.a ? '<b style="color:' + boardRateColor(d.h / d.a, avgR) + '">' + pct((d.h / d.a) * 100) + '</b>' : '–') + '</td></tr>'; }).join('') +
+        '</table><div style="color:#9ca3af;font-size:11px;margin-top:6px">Próba = lotka przy pozostałych 2n (≤ 40) albo 50.</div>', 'ads-span2');
+      return html;
+    }
     html += '<div style="margin-top:8px;padding-top:8px;border-top:1px solid #333;font-size:12px;color:#9ca3af">Doubles, na których kończę (próba = lotka przy pozostałych 2n / 50):</div>' +
-      '<table><tr><th>Pole</th><th>Zakończenia</th><th>Próby</th><th>Skuteczność</th></tr>' +
-      rows.slice(0, 15).map((k) => { const d = dbl[k]; return '<tr><td>' + esc(k) + '</td><td><b>' + d.f + '</b></td><td>' + d.a + '</td><td>' + (d.a ? pct((d.h / d.a) * 100) : '–') + '</td></tr>'; }).join('') +
+      '<table><tr><th>Pole</th><th>Zakończenia</th><th>Skuteczność <small>trafione/próby</small></th></tr>' +
+      rows.slice(0, 15).map((k) => { const d = dbl[k]; return '<tr title="' + esc(k + '\nZakończone legi: ' + d.f + '\nPróby: ' + d.a + ', trafione: ' + d.h + (d.a ? ' (' + pct((d.h / d.a) * 100) + ')' : '')) + '"><td>' + esc(k) + '</td><td><b>' + d.f + '</b></td><td>' + (d.a ? pct((d.h / d.a) * 100) + uiMeter(d.h / d.a) + '<small>' + d.h + '/' + d.a + '</small>' : '–') + '</td></tr>'; }).join('') +
       '</table>' + (rows.length > 15 ? '<div style="color:#9ca3af;font-size:11px">pokazano 15 z ' + rows.length + '</div>' : '');
     return html;
   },
@@ -2123,33 +2533,33 @@ registerModule({
     const hiTurn = legs.reduce((a, l) => (!a || l.hi > a.hi ? l : a), null);
 
     let html = g.html;
-    html += uiBox(
+    const box = (title, ic, inner) => (ctx.wide ? uiCard(title, ic, inner) : uiBox(inner));
+    html += box('Najkrótszy wygrany leg', 'x01', 
       (bestLeg ? uiBig(bestLeg.darts + ' lotek', 'najkrótszy wygrany leg (' + fmtDate(bestLeg.at) + ')') : '<div>Brak wygranych legów.</div>') +
       '<div style="margin-top:6px">Wygrane legi: <b>' + won.length + '</b>/' + legs.length + (won.length ? ' · Lotek na wygrany leg: <b>' + fx(mean(won.map((l) => l.darts))) + '</b>' : '') + '</div>' +
       '<div>First 9: <b>' + fx(x01F9(legs)) + '</b> · po 9 lotkach: <b>' + fx(restAvg) + '</b>' + (restAvg != null ? ' (' + uiDelta(restAvg - x01F9(legs)) + ')' : '') + '</div>' +
       (hiTurn ? '<div>Najwyższa tura: <b>' + hiTurn.hi + '</b> (' + fmtDate(hiTurn.at) + ')</div>' : ''));
 
     // 100+/140+/180 na leg
-    html += uiBox(
-      '<table><tr><th></th><th>Razem</th><th>Na leg</th><th>Ost. 20 legów</th></tr>' +
-      [['100+', 't100'], ['140+', 't140'], ['180', 't180']].map(([lab, k]) => {
-        const l20 = legs.slice(-20);
-        return '<tr><td>' + lab + '</td><td><b>' + sum(k) + '</b></td><td>' + fx(sum(k) / legs.length, 2) + '</td><td>' + fx(l20.reduce((a, l) => a + (l[k] || 0), 0) / l20.length, 2) + '</td></tr>';
-      }).join('') + '</table>');
+    // kafelki: razem, pod spodem na leg (ogółem / ostatnie 20 legów)
+    const l20 = legs.slice(-20);
+    html += box('Wysokie tury', 'other', '<div>' + [['100+', 't100'], ['140+', 't140'], ['180', 't180']].map(([lab, k]) =>
+      lab + ': <b>' + sum(k) + '</b> ' + fx(sum(k) / legs.length, 2) + ' na leg<br>ost. 20: ' + fx(l20.reduce((a, l) => a + (l[k] || 0), 0) / l20.length, 2)).join(' · ') + '</div>');
 
     // rozkład lotek na wygrany leg + wykres
     if (won.length) {
       const bins = [[0, 15, '≤15'], [16, 18, '16–18'], [19, 21, '19–21'], [22, 24, '22–24'], [25, 30, '25–30'], [31, 39, '31–39'], [40, 1e9, '40+']];
       const maxN = Math.max(...bins.map(([a, b]) => won.filter((l) => l.darts >= a && l.darts <= b).length));
-      html += '<div style="margin-top:8px;padding-top:8px;border-top:1px solid #333;font-size:12px;color:#9ca3af">Lotki na wygrany leg:</div>' +
-        bins.map(([a, b, lab]) => {
+      const bars = bins.map(([a, b, lab]) => {
           const n = won.filter((l) => l.darts >= a && l.darts <= b).length;
-          return '<div style="display:flex;align-items:center;gap:6px;font-size:12px"><span style="width:44px;color:#9ca3af">' + lab + '</span>' +
+          return '<div title="' + esc(lab + ' lotek\n' + n + ' z ' + won.length + ' wygranych legów (' + pct((n / won.length) * 100) + ')') + '" style="display:flex;align-items:center;gap:6px;font-size:12px"><span style="width:44px;color:#9ca3af">' + lab + '</span>' +
             '<span style="flex:1;background:#1f2937;height:10px;border-radius:3px"><span style="display:block;height:10px;border-radius:3px;background:#3b82f6;width:' + (maxN ? (n / maxN) * 100 : 0) + '%"></span></span><b style="width:24px;text-align:right">' + n + '</b></div>';
-        }).join('') +
-        lineChart(won.slice(-100).map((l) => ({ v: l.darts, at: l.at })), {
-          roll: 5, best: 'min', fmtValue: (v) => v + ' lotek', labels: { value: 'lotki w wygranym legu', roll: 'średnia z 5', best: 'najkrótszy' },
-        });
+        }).join('');
+      const chart = (w, h) => lineChart(won.slice(ctx.wide ? -200 : -100).map((l) => ({ v: l.darts, at: l.at })), {
+        roll: 5, best: 'min', width: w, height: h, fmtValue: (v) => v + ' lotek', labels: { value: 'lotki w wygranym legu', roll: 'średnia z 5', best: 'najkrótszy' },
+      });
+      if (ctx.wide) html += uiCard('Lotki na wygrany leg', 'x01', bars) + uiCard('Lotki w wygranym legu – ostatnie 200', 'other', chart(900, 220), 'ads-span');
+      else html += '<div style="margin-top:8px;padding-top:8px;border-top:1px solid #333;font-size:12px;color:#9ca3af">Lotki na wygrany leg:</div>' + bars + chart();
     }
     return html;
   },
@@ -2208,16 +2618,18 @@ registerModule({
     const keys = Object.keys(groups).sort((a, b) => order(groups[a][0]) - order(groups[b][0]));
     const avg3 = (p, d) => (d ? (p / d) * 3 : null);
 
-    let html = g.html + uiBox(
-      '<table><tr><th>Rywal</th><th>Mecze</th><th>Legi</th><th>Moja śr.</th><th>Rywal</th></tr>' +
+    const wrap = (inner) => (ctx.wide ? uiCard('Wyniki według rywala', 'x01', inner, 'ads-span2') : uiBox(inner));
+    let html = g.html + wrap(
+      '<table><tr><th>Rywal</th><th>Legi</th><th>Mecze</th><th>Średnia <small>moja vs rywal</small></th></tr>' +
       keys.map((k) => {
         const a = groups[k];
         const ml = a.filter((d) => d.mw != null), mw = ml.filter((d) => d.mw).length;
         const lw = a.reduce((s, d) => s + d.lw, 0), lt = a.reduce((s, d) => s + d.lt, 0);
         const my = avg3(a.reduce((s, d) => s + d.pts, 0), a.reduce((s, d) => s + d.darts, 0));
         const op = avg3(a.reduce((s, d) => s + d.oPts, 0), a.reduce((s, d) => s + d.oDarts, 0));
-        return '<tr><td>' + esc(k) + '</td><td>' + (ml.length ? mw + '/' + ml.length + ' <span style="color:#9ca3af">' + pct((mw / ml.length) * 100) + '</span>' : a.length) + '</td>' +
-          '<td>' + lw + '/' + lt + ' <span style="color:#9ca3af">' + pct((lw / lt) * 100) + '</span></td><td><b>' + fx(my) + '</b></td><td>' + fx(op) + '</td></tr>';
+        const rate = (w, n) => '<b>' + pct((w / n) * 100) + '</b>' + uiMeter(w / n) + '<small>' + w + '/' + n + '</small>';
+        return '<tr title="' + esc(k + '\nLegi: ' + lw + ' z ' + lt + ' (' + pct((lw / lt) * 100) + ')' + (ml.length ? '\nMecze: ' + mw + ' z ' + ml.length : '') + '\nŚrednia: ' + fx(my) + (op != null ? ' vs ' + fx(op) + ' rywala' : '')) + '"><td>' + esc(k) + '</td><td>' + rate(lw, lt) + '</td><td>' + (ml.length ? rate(mw, ml.length) : a.length + '<small>meczów</small>') + '</td>' +
+          '<td><b>' + fx(my) + '</b>' + (op != null ? '<small>vs ' + fx(op) + '</small>' : '') + '</td></tr>';
       }).join('') + '</table>');
 
     // podpowiedź: z którym botem grać
@@ -2227,11 +2639,12 @@ registerModule({
     }).filter((b) => b.lt >= 10);
     if (bots.length) {
       const easy = bots.filter((b) => b.rate >= 0.7), hard = bots.filter((b) => b.rate <= 0.3);
-      html += '<div style="margin-top:8px;font-size:12px">' +
+      const tips = '<div style="margin-top:8px;font-size:12px">' +
         (easy.length ? '✅ Za łatwe (≥ 70% legów): ' + easy.map((b) => '<b>' + esc(b.k) + '</b>').join(', ') + '. ' : '') +
         (hard.length ? '⚠️ Za trudne (≤ 30%): ' + hard.map((b) => '<b>' + esc(b.k) + '</b>').join(', ') + '. ' : '') +
         bots.filter((b) => b.rate > 0.3 && b.rate < 0.7).map((b) => esc(b.k) + ': wyrównany poziom (30–70% legów). ').join('') +
         '</div><div style="color:#9ca3af;font-size:11px">Ocena tylko dla botów z co najmniej 10 legami.</div>';
+      html += ctx.wide ? uiCard('Dobór bota', 'coach', tips) : tips;
     }
     return html;
   },
@@ -2247,6 +2660,8 @@ registerModule({
 //             % pól, średnie przesunięcie względem środka celu (≤ 10 cm) i promień 50% / 80% lotek
 //   doubles – próby na double (X01: lotka przy pozostałych 2n ≤ 40; Bob's 27: cel rundy),
 //             w układzie celu: do środka / poza tarczę / w bok
+// Rysunek obejmuje CAŁY wybrany okres: kropki (przy > 500 lotkach równomierna próbka z całego okresu,
+// nie ostatnie 500 – inaczej zakresy wyglądały tak samo) albo mapa gęstości ze wszystkich lotek.
 // Moduł „surowy”: liczy z magazynu IndexedDB przy renderze, nic nie zapisuje.
 // ---------------------------------------------------------------------------
 
@@ -2263,13 +2678,65 @@ registerModule({
     const since = range === 'all' ? 0 : Date.now() - Number(range) * 86400000;
     const recent = raws.filter((s) => new Date(s.finishedAt).getTime() >= since);
     let html = ctx.buttons('mode', mode, [{ v: 'score', label: 'Punktowanie' }, { v: 'doubles', label: 'Doubles' }]) +
-      ctx.buttons('range', range, [{ v: 'all', label: 'wszystko' }, { v: '30', label: '30 dni' }, { v: '7', label: '7 dni' }]);
+      ctx.buttons('range', range, [{ v: 'all', label: 'cały okres' }, { v: '30', label: '30 dni' }, { v: '7', label: '7 dni' }]);
     if (!recent.length) return html + '<div style="margin-top:8px">Brak meczów w tym okresie (albo dane jeszcze się pobierają).</div>';
-    return html + (mode === 'doubles' ? heatDoubles(recent, ctx) : heatScoring(recent, ctx));
+    html += mode === 'doubles' ? heatDoubles(recent, ctx) : heatScoring(recent, ctx);
+    // pełny ekran: porównanie okresów (liczone tylko wtedy)
+    if (ctx.wide) html += mode === 'doubles' ? heatCompareDoubles(raws, ctx) : heatCompareScoring(raws, ctx);
+    return html;
   },
 });
 
 const heatOk = (d) => d.coords && d.entry === 'detected';
+const HEAT_MAX_DOTS = 500;
+
+/** Równomierna próbka z całej listy (zachowuje kolejność), najwyżej max elementów. */
+function heatSample(list, max) {
+  if (list.length <= max) return list;
+  const out = [], step = list.length / max;
+  for (let i = 0; i < max; i++) out.push(list[Math.floor(i * step)]);
+  return out;
+}
+
+/** Podpis pod rysunkiem: ile lotek pokazuje. */
+const heatCaption = (n, dots) => (dots ? (n > HEAT_MAX_DOTS ? 'próbka ' + HEAT_MAX_DOTS + ' z ' + n + ' lotek (równo z całego okresu)' : n + ' lotek') : 'wszystkie ' + n + ' lotek z okresu');
+
+/** Lotki punktowania (pozostało > 170, z pozycją) dla celu aim: górna połowa = T20, dolna = T19. */
+function heatScoreDarts(raws, aim) {
+  const out = [];
+  for (const s of raws) if (s.variant === 'X01') for (const d of x01Darts(s, myPlayerIndex(s))) if (d.rem > 170 && heatOk(d) && (aim === 20 ? d.coords.y >= 0 : d.coords.y < 0)) out.push(d);
+  return out;
+}
+
+/** Okresy do porównania na pełnym ekranie. */
+const heatPeriods = (raws) => [['Cały okres', raws], ['30 dni', raws.filter((s) => Date.now() - new Date(s.finishedAt) < 30 * 86400000)], ['7 dni', raws.filter((s) => Date.now() - new Date(s.finishedAt) < 7 * 86400000)]];
+
+/** Tabela porównania: rows = [[etykieta, fn(stat) → tekst]], cols = [[nazwa, stat | null]]. */
+function heatCompareTable(title, cols, rows, note) {
+  return '<div style="margin-top:8px;padding-top:8px;border-top:1px solid #333;font-size:12px;color:#9ca3af">' + title + ':</div>' +
+    '<table><tr><th></th>' + cols.map(([c]) => '<th>' + c + '</th>').join('') + '</tr>' +
+    rows.map(([l, f]) => '<tr><td>' + l + '</td>' + cols.map(([, st]) => '<td>' + (st ? f(st) : '–') + '</td>').join('') + '</tr>').join('') + '</table>' +
+    (note ? '<div style="color:#9ca3af;font-size:11px;margin-top:4px">' + note + '</div>' : '');
+}
+
+function heatCompareScoring(raws, ctx) {
+  const aim = ctx.opt('aim', '20') === '19' ? 19 : 20, side = aim === 20 ? [1, 5] : [3, 7];
+  const T = boardTargetXY(aim, 3);
+  const stat = (darts) => {
+    const n = darts.length;
+    if (n < 10) return null;
+    const c = (f) => darts.filter(f).length / n * 100;
+    const dist = (d) => Math.hypot(d.coords.x - T.x, d.coords.y - T.y) * BOARD_MM;
+    const near = darts.filter((d) => dist(d) <= 100), ds = darts.map(dist).sort((p, q) => p - q);
+    return { n, t: c((d) => d.seg.number === aim && d.seg.multiplier === 3), any: c((d) => d.seg.number === aim), side: c((d) => side.indexOf(d.seg.number) >= 0), miss: c((d) => !d.seg.multiplier),
+      mx: (mean(near.map((d) => d.coords.x - T.x)) || 0) * BOARD_MM, my: (mean(near.map((d) => d.coords.y - T.y)) || 0) * BOARD_MM, r50: ds[Math.floor(n / 2)] };
+  };
+  const cols = heatPeriods(raws).map(([l, rs]) => [l, stat(heatScoreDarts(rs, aim))]);
+  return heatCompareTable('Porównanie okresów (T' + aim + ')', cols, [
+    ['Lotki', (s) => s.n], ['T' + aim, (s) => '<b>' + pct(s.t) + '</b>'], ['Cała ' + aim, (s) => pct(s.any)], [side.join('/'), (s) => pct(s.side)], ['Pudło', (s) => pct(s.miss)],
+    ['Przesunięcie', (s) => heatArrows(s.mx, s.my)], ['Promień 50%', (s) => fx(s.r50, 0) + ' mm'],
+  ], 'Okres z mniej niż 10 lotkami pomijamy.');
+}
 
 function heatScoring(raws, ctx) {
   const aim = ctx.opt('aim', '20') === '19' ? 19 : 20;
@@ -2278,7 +2745,9 @@ function heatScoring(raws, ctx) {
   for (const s of raws) if (s.variant === 'X01') for (const d of x01Darts(s, myPlayerIndex(s))) if (d.rem > 170 && heatOk(d)) all.push(d);
   const darts = all.filter((d) => (aim === 20 ? d.coords.y >= 0 : d.coords.y < 0));
   const up = all.filter((d) => d.coords.y >= 0).length;
-  const head = ctx.buttons('aim', String(aim), [{ v: '20', label: 'góra / T20 (' + up + ')' }, { v: '19', label: 'dół / T19 (' + (all.length - up) + ')' }]);
+  const view = ctx.opt('view', 'dots');
+  const head = ctx.buttons('aim', String(aim), [{ v: '20', label: 'T20 (' + up + ')' }, { v: '19', label: 'T19 (' + (all.length - up) + ')' }]) +
+    ctx.buttons('view', view, [{ v: 'dots', label: 'kropki' }, { v: 'heat', label: 'gęstość' }]);
   if (!darts.length) return head + '<div style="margin-top:8px">Brak lotek z pozycją w tej części tarczy.</div>';
   const n = darts.length;
   const cnt = (f) => darts.filter(f).length;
@@ -2291,23 +2760,37 @@ function heatScoring(raws, ctx) {
   const mx = (mean(near.map((d) => d.coords.x - T.x)) || 0) * BOARD_MM, my = (mean(near.map((d) => d.coords.y - T.y)) || 0) * BOARD_MM;
   const ds = darts.map(dist).sort((p, q) => p - q);
   const r50 = ds[Math.floor(n / 2)], r80 = ds[Math.floor(n * 0.8)];
-  const color = (d) => (is(d, aim, 3) ? '#22c55e' : is(d, aim) ? '#3b82f6' : isSide(d) ? '#f59e0b' : '#f87171');
-  const dir = (v, pos, neg) => (Math.abs(v) < 1 ? 'prosto' : fx(Math.abs(v), 0) + ' mm ' + (v > 0 ? pos : neg));
+  const C = { t: '#22c55e', s: '#3b82f6', side: '#f59e0b', other: '#f87171', miss: '#64748b' };
+  const color = (d) => (is(d, aim, 3) ? C.t : is(d, aim) ? C.s : isSide(d) ? C.side : !d.seg.multiplier ? C.miss : C.other);
+  const parts = [
+    { label: 'T' + aim, v: treble, color: C.t }, { label: aim + ' S/D', v: any - treble, color: C.s }, { label: side.join('/'), v: sd, color: C.side },
+    { label: 'inne', v: n - any - sd - miss, color: C.other }, { label: 'pudło', v: miss, color: C.miss },
+  ];
 
   return head + uiBox(
     uiBig(pct((treble / n) * 100), 'lotek w T' + aim + ' (' + treble + '/' + n + ', przy pozostałych > 170)') +
-    '<table style="margin-top:6px"><tr><th>Pole</th><th>Lotki</th><th>%</th></tr>' +
-    [['T' + aim, treble], ['cała ' + aim + ' (S/D/T)', any], [side.join(' albo '), sd], ['inne', n - any - sd - miss], ['pudło', miss]]
-      .map(([l, v]) => '<tr><td>' + l + '</td><td>' + v + '</td><td>' + pct((v / n) * 100) + '</td></tr>').join('') + '</table>' +
-    '<div style="margin-top:6px">Średnio względem środka T' + aim + ' (lotki ≤ 10 cm): <b>' + dir(mx, 'w prawo', 'w lewo') + '</b>, <b>' + dir(my, 'w górę', 'w dół') + '</b></div>' +
-    '<div>Połowa lotek w promieniu <b>' + fx(r50, 0) + ' mm</b> od środka T' + aim + ', 80% w <b>' + fx(r80, 0) + ' mm</b></div>' +
-    boardSvg(darts.slice(-500).map((d) => ({ x: d.coords.x, y: d.coords.y, color: color(d) }))) +
-    '<div style="font-size:11px;color:#9ca3af"><span style="color:#22c55e">●</span> T' + aim + ' &nbsp;<span style="color:#3b82f6">●</span> ' + aim + ' &nbsp;<span style="color:#f59e0b">●</span> ' + side.join('/') + ' &nbsp;<span style="color:#f87171">●</span> inne · ostatnie ' + Math.min(500, n) + ' lotek. ' +
-    'API nie podaje, w co celowałeś: górna połowa tarczy liczy się jako T20, dolna jako T19.</div>');
+    '<div style="margin-top:8px">' + uiStack(parts, n) + '</div>' + uiLegend(parts, n) +
+    (view === 'heat'
+      ? boardSvg([], null, darts.map((d) => d.coords)) +
+        '<div style="font-size:11px;color:#9ca3af">Gęstość: <span style="color:#3b82f6">●</span> rzadko → <span style="color:#facc15">●</span> → <span style="color:#ef4444">●</span> najczęściej · ' + heatCaption(n, false) + '.</div>'
+      : boardSvg(heatSample(darts, HEAT_MAX_DOTS).map((d) => ({ x: d.coords.x, y: d.coords.y, color: color(d) }))) +
+        '<div style="font-size:11px;color:#9ca3af">Kolory jak w pasku wyżej · ' + heatCaption(n, true) + '.</div>') +
+    '<div>Cała ' + aim + ': <b>' + pct((any / n) * 100) + '</b> S/D/T · Przesunięcie: <b>' + heatArrows(mx, my) + '</b> lotki ≤ 10 cm od T' + aim + ' · Promień 50% / 80%: <b>' + fx(r50, 0) + ' / ' + fx(r80, 0) + ' mm</b> od środka T' + aim + '</div>' +
+    '<div style="font-size:11px;color:#9ca3af">API nie podaje, w co celowałeś: górna połowa tarczy liczy się jako T20, dolna jako T19.</div>') +
+    // pełny ekran: drugi widok obok (kropki i gęstość naraz)
+    (ctx.wide ? uiBox('<div style="font-size:12px;color:#9ca3af">' + (view === 'heat' ? 'Kropki · ' + heatCaption(n, true) : 'Gęstość · ' + heatCaption(n, false)) + '</div>' +
+      (view === 'heat' ? boardSvg(heatSample(darts, HEAT_MAX_DOTS).map((d) => ({ x: d.coords.x, y: d.coords.y, color: color(d) }))) : boardSvg([], null, darts.map((d) => d.coords)))) : '');
 }
 
-function heatDoubles(raws, ctx) {
-  const src = ctx.opt('src', 'all');
+/** Średnie przesunięcie jako strzałki: x (+ w prawo), y (+ w górę), mm. */
+function heatArrows(x, y) {
+  const a = (v, pos, neg) => (Math.abs(v) < 1 ? '' : (v > 0 ? pos : neg) + fx(Math.abs(v), 0));
+  const s = [a(x, '→', '←'), a(y, '↑', '↓')].filter(Boolean).join(' ');
+  return s ? s + ' mm' : 'w punkt';
+}
+
+/** Próby na double z pozycją: X01 (lotka przy pozostałych 2n ≤ 40) i Bob's 27 (cel rundy); src = all / x01 / bobs. */
+function heatDoubleAtt(raws, src) {
   const att = []; // { n, seg, coords, entry }
   for (const s of raws) {
     const idx = myPlayerIndex(s);
@@ -2322,17 +2805,42 @@ function heatDoubles(raws, ctx) {
       }
     }
   }
-  let html = ctx.buttons('src', src, [{ v: 'all', label: 'X01 + Bob\'s 27' }, { v: 'x01', label: 'tylko X01' }, { v: 'bobs', label: 'tylko Bob\'s 27' }]);
-  const pos = att.filter(heatOk);
-  if (!pos.length) return html + '<div style="margin-top:8px">Brak prób na double z pozycją lotki.</div>';
+  return att.filter(heatOk);
+}
 
-  const cls = (a) => {
-    if (a.seg.multiplier === 2 && a.seg.number === a.n) return 'hit';
-    const o = boardPolarOffset(a.coords, a.n, 2);
-    if (o.r > BOARD_R.dOut) return 'out';
-    if (o.r < BOARD_R.dIn) return 'in';
-    return o.tan > 0 ? 'right' : 'left';
+/** Rodzaj próby na double: hit / in (do środka) / out (poza tarczę) / left / right. */
+function heatDblCls(a) {
+  if (a.seg.multiplier === 2 && a.seg.number === a.n) return 'hit';
+  const o = boardPolarOffset(a.coords, a.n, 2);
+  if (o.r > BOARD_R.dOut) return 'out';
+  if (o.r < BOARD_R.dIn) return 'in';
+  return o.tan > 0 ? 'right' : 'left';
+}
+
+function heatCompareDoubles(raws, ctx) {
+  const src = ctx.opt('src', 'all');
+  const stat = (pos) => {
+    if (pos.length < 10) return null;
+    const t = { hit: 0, in: 0, out: 0, left: 0, right: 0, n: pos.length };
+    for (const a of pos) t[heatDblCls(a)]++;
+    const offs = pos.map((a) => boardPolarOffset(a.coords, a.n, 2)).filter((o) => Math.hypot(o.rad, o.tan) <= 60);
+    t.rad = mean(offs.map((o) => o.rad)) || 0; t.tan = mean(offs.map((o) => o.tan)) || 0;
+    return t;
   };
+  const p = (k) => (t) => pct((t[k] / t.n) * 100);
+  const cols = heatPeriods(raws).map(([l, rs]) => [l, stat(heatDoubleAtt(rs, src))]);
+  return heatCompareTable('Porównanie okresów (double)', cols, [
+    ['Lotki', (t) => t.n], ['Trafione', (t) => '<b>' + p('hit')(t) + '</b>'], ['Do środka', p('in')], ['Poza tarczę', p('out')],
+    ['W lewo', p('left')], ['W prawo', p('right')], ['Przesunięcie', (t) => heatArrows(t.tan, t.rad)],
+  ], 'Przesunięcie w układzie celu: ↑ = poza tarczę, → = zgodnie z ruchem wskazówek.');
+}
+
+function heatDoubles(raws, ctx) {
+  const src = ctx.opt('src', 'all');
+  let html = ctx.buttons('src', src, [{ v: 'all', label: 'X01 + Bob\'s' }, { v: 'x01', label: 'X01' }, { v: 'bobs', label: 'Bob\'s 27' }]);
+  const pos = heatDoubleAtt(raws, src);
+  if (!pos.length) return html + '<div style="margin-top:8px">Brak prób na double z pozycją lotki.</div>';
+  const cls = heatDblCls;
   const tally = (list) => { const t = { hit: 0, in: 0, out: 0, left: 0, right: 0, n: list.length }; for (const a of list) t[cls(a)]++; return t; };
   const T = tally(pos);
   const p = (v, n) => pct((v / (n || 1)) * 100);
@@ -2340,22 +2848,33 @@ function heatDoubles(raws, ctx) {
   const nearO = offs.filter((o) => Math.hypot(o.rad, o.tan) <= 60); // dalsze lotki nie przesuwają średniej
   const mRad = mean(nearO.map((o) => o.rad)) || 0, mTan = mean(nearO.map((o) => o.tan)) || 0;
 
+  const C = { hit: '#22c55e', in: '#3b82f6', out: '#a855f7', left: '#f59e0b', right: '#ec4899' };
+  const parts = [
+    { label: 'trafione', v: T.hit, color: C.hit }, { label: 'do środka', v: T.in, color: C.in }, { label: 'poza tarczę', v: T.out, color: C.out },
+    { label: 'w lewo', v: T.left, color: C.left }, { label: 'w prawo', v: T.right, color: C.right },
+  ];
   html += uiBox(
     uiBig(p(T.hit, T.n), 'trafionych prób na double (' + T.hit + '/' + T.n + ' lotek z pozycją)') +
-    '<table style="margin-top:6px"><tr><th>Pudło</th><th>Lotki</th><th>%</th></tr>' +
-    [['do środka (pole pojedyncze)', T.in], ['poza tarczę', T.out], ['w bok – w lewo', T.left], ['w bok – w prawo', T.right]]
-      .map(([l, v]) => '<tr><td>' + l + '</td><td>' + v + '</td><td>' + p(v, T.n) + '</td></tr>').join('') + '</table>' +
-    '<div style="margin-top:6px">Średnio (lotki ≤ 6 cm od celu): <b>' + fx(Math.abs(mRad), 0) + ' mm ' + (mRad > 0 ? 'na zewnątrz' : 'do środka') + '</b>, <b>' + fx(Math.abs(mTan), 0) + ' mm ' + (mTan > 0 ? 'w prawo' : 'w lewo') + '</b></div>' +
-    '<div style="color:#9ca3af;font-size:12px">Wszystkie próby nałożone na jeden double obrócony na górę tarczy („w prawo” = zgodnie z ruchem wskazówek).</div>' +
-    doubleFrameSvg(pos.map((a, i) => ({ tan: offs[i].tan, rad: offs[i].rad, color: cls(a) === 'hit' ? '#22c55e' : '#3b82f6' })).slice(-500)));
+    '<div style="margin-top:8px">' + uiStack(parts, T.n) + '</div>' + uiLegend(parts, T.n) +
+    doubleFrameSvg(heatSample(pos.map((a, i) => ({ tan: offs[i].tan, rad: offs[i].rad, color: C[cls(a)] })), HEAT_MAX_DOTS)) +
+    '<div style="font-size:11px;color:#9ca3af">Wszystkie próby nałożone na jeden double obrócony na górę tarczy (↑ = poza tarczę, → = zgodnie z ruchem wskazówek) · ' + heatCaption(pos.length, true) + '.</div>' +
+    '<div>Średnie przesunięcie: <b>' + heatArrows(mTan, mRad) + '</b> lotki ≤ 6 cm od celu</div>');
 
   // per double
   const by = {};
   for (const a of pos) (by[a.n] = by[a.n] || []).push(a);
   const rows = Object.keys(by).map(Number).filter((n) => by[n].length >= 3).sort((a, b) => by[b].length - by[a].length);
+  const rowParts = (t) => [
+    { label: 'trafione', v: t.hit, color: C.hit }, { label: 'do środka', v: t.in, color: C.in }, { label: 'poza tarczę', v: t.out, color: C.out },
+    { label: 'w lewo', v: t.left, color: C.left }, { label: 'w prawo', v: t.right, color: C.right },
+  ];
   html += '<div style="margin-top:8px;padding-top:8px;border-top:1px solid #333;font-size:12px;color:#9ca3af">Per double (min. 3 lotki z pozycją):</div>' +
-    '<table><tr><th>Pole</th><th>Lotki</th><th>Traf.</th><th>Środek</th><th>Poza</th><th>Bok</th></tr>' +
-    rows.map((n) => { const t = tally(by[n]); return '<tr><td>D' + n + '</td><td>' + t.n + '</td><td><b>' + p(t.hit, t.n) + '</b></td><td>' + p(t.in, t.n) + '</td><td>' + p(t.out, t.n) + '</td><td>' + p(t.left + t.right, t.n) + '</td></tr>'; }).join('') +
+    uiLegend(rowParts(T)) +
+    '<table><tr><th>Pole</th><th>Traf.</th><th>Rozkład lotek</th></tr>' +
+    rows.map((n) => {
+      const t = tally(by[n]);
+      return '<tr title="' + esc('D' + n + ' · ' + t.n + ' lotek z pozycją\nTrafione: ' + t.hit + ' (' + p(t.hit, t.n) + ')\nDo środka: ' + t.in + ' (' + p(t.in, t.n) + ')\nPoza tarczę: ' + t.out + ' (' + p(t.out, t.n) + ')\nW lewo: ' + t.left + ' · w prawo: ' + t.right) + '"><td>D' + n + '<small>' + t.n + ' lotek</small></td><td><b>' + p(t.hit, t.n) + '</b></td><td class="ads-wide">' + uiStack(rowParts(t), t.n) + '</td></tr>';
+    }).join('') +
     '</table>';
   return html;
 }
@@ -2398,7 +2917,7 @@ registerModule({
     return legs.length ? { legs, low: s.settings && s.settings.low, high: s.settings && s.settings.high } : null;
   },
 
-  render(matches) {
+  render(matches, ctx) {
     const legs = [];
     for (const m of matches) for (const l of m.data.legs) legs.push(l);
     legs.sort((a, b) => new Date(a.at) - new Date(b.at));
@@ -2415,14 +2934,19 @@ registerModule({
     const hardest = Object.keys(fails).sort((a, b) => fails[b] - fails[a]).slice(0, 5);
     const co = legs.reduce((a, l) => a + (l.co || 0), 0), coHit = legs.reduce((a, l) => a + (l.coHit || 0), 0);
 
-    let html = uiBox(
+    const rcChart = (w, h) => (sessions.length >= 2 ? lineChart(sessions.slice(-60).map((x) => ({ v: Math.round(x.v), at: x.at })), { roll: 5, best: 'max', width: w, height: h, fmtValue: (v) => v + '%', labels: { value: '% udanych w sesji', roll: 'średnia z 5', best: 'najlepsza' } }) : '');
+    let html = ctx && ctx.wide ? uiCard('Random Checkout', 'rc',
+      uiBig(pct(rate(legs)), 'udanych checkoutów (' + ok.length + '/' + legs.length + ' legów)') +
+      '<div style="margin-top:6px">Ostatnie 20 legów: <b>' + pct(rate(legs.slice(-20))) + '</b> · Lotki na udany: <b>' + fx(mean(ok.map((l) => l.d))) + '</b></div>' +
+      '<div>Skuteczność na double: <b>' + (co ? pct((coHit / co) * 100) : '–') + '</b> <span style="color:#9ca3af">(' + coHit + '/' + co + ')</span></div>') +
+      (sessions.length >= 2 ? uiCard('% udanych w sesji', 'other', rcChart()) : '') : uiBox(
       uiBig(pct(rate(legs)), 'udanych checkoutów (' + ok.length + '/' + legs.length + ' legów)') +
       '<div style="margin-top:6px">Ostatnie 20 legów: <b>' + pct(rate(legs.slice(-20))) + '</b> · Lotki na udany: <b>' + fx(mean(ok.map((l) => l.d))) + '</b></div>' +
       '<div>Skuteczność na double: <b>' + (co ? pct((coHit / co) * 100) : '–') + '</b> <span style="color:#9ca3af">(' + coHit + '/' + co + ')</span></div>' +
-      (sessions.length >= 2 ? lineChart(sessions.slice(-60).map((x) => ({ v: Math.round(x.v), at: x.at })), { roll: 5, best: 'max', fmtValue: (v) => v + '%', labels: { value: '% udanych w sesji', roll: 'średnia z 5', best: 'najlepsza' } }) : ''));
+      rcChart());
     html += '<div style="margin-top:8px;padding-top:8px;border-top:1px solid #333;font-size:12px;color:#9ca3af">Według wartości checkoutu:</div>' +
-      '<table><tr><th>Checkout</th><th>Legi</th><th>Udane</th><th>%</th></tr>' +
-      keys.map((k) => '<tr><td>' + k + '</td><td>' + by[k].length + '</td><td>' + by[k].filter((l) => l.ok).length + '</td><td><b>' + pct(rate(by[k])) + '</b></td></tr>').join('') + '</table>';
+      '<table><tr><th>Checkout</th><th>Udane <small>udane/legi</small></th></tr>' +
+      keys.map((k) => { const w = by[k].filter((l) => l.ok).length, n = by[k].length, okL = by[k].filter((l) => l.ok); return '<tr title="' + esc('Checkout ' + k + '\nUdane: ' + w + ' z ' + n + ' (' + pct(rate(by[k])) + ')' + (okL.length ? '\nLotki na udany: ' + fx(mean(okL.map((l) => l.d))) : '')) + '"><td>' + k + '</td><td><b>' + pct(rate(by[k])) + '</b>' + uiMeter(w / n) + '<small>' + w + '/' + n + '</small></td></tr>'; }).join('') + '</table>';
     if (hardest.length) html += '<div style="margin-top:6px;font-size:12px">Najczęściej nieudane: ' + hardest.map((t) => '<b>' + t + '</b> (' + fails[t] + '×)').join(', ') + '</div>';
     return html;
   },
@@ -2451,7 +2975,8 @@ registerModule({
   index: true, // małe wpisy indeksu zamiast całych meczów
   variants: null, // wszystkie
 
-  render(raws) {
+  render(raws, ctx) {
+    const wide = !!(ctx && ctx.wide);
     if (!raws.length) return 'Brak meczów.';
     const dayKey = (d) => { const x = new Date(d); return x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0') + '-' + String(x.getDate()).padStart(2, '0'); };
     const days = {}; // key -> { darts, matches, ms }
@@ -2485,7 +3010,7 @@ registerModule({
     const hrs = (ms) => (ms / 3600000).toFixed(1).replace('.', ',') + ' h';
 
     // kalendarz 25 tygodni (kolumny = tygodnie, wiersze = pn–nd)
-    const weeks = 25, cell = 10, gap = 2;
+    const weeks = wide ? 53 : 25, cell = 10, gap = 2; // pełny ekran: cały rok
     const maxD = Math.max(1, ...Object.values(days).map((d) => d.darts));
     const col = (d) => (!d ? '#1f2937' : !d.darts ? '#334155' : ['#14532d', '#166534', '#15803d', '#22c55e'][Math.min(3, Math.floor((d.darts / maxD) * 4))]);
     const startOffset = dow + (weeks - 1) * 7; // poniedziałek sprzed 24 tygodni
@@ -2501,17 +3026,1679 @@ registerModule({
     svg += '</svg>';
 
     const totalDarts = Object.values(days).reduce((a, d) => a + d.darts, 0);
+    const cal = svg + '<div style="font-size:11px;color:#9ca3af">Kolor = liczba lotek w dniu (najedź na kratkę). Razem: ' + sorted.length + ' dni, ' + raws.length + ' meczów, ' + totalDarts + ' lotek.</div>';
     return uiBox(
       uiBig(cur + (cur === 1 ? ' dzień' : ' dni'), 'obecna seria dni z grą (najdłuższa: ' + best + ')', cur ? '#22c55e' : '#9ca3af') +
       '<table style="margin-top:6px"><tr><th></th><th>Ten tydzień</th><th>Poprzedni</th></tr>' +
       '<tr><td>Dni z grą</td><td><b>' + curW.n + '</b></td><td>' + prevW.n + '</td></tr>' +
       '<tr><td>Mecze</td><td><b>' + curW.matches + '</b></td><td>' + prevW.matches + '</td></tr>' +
       '<tr><td>Lotki</td><td><b>' + curW.darts + '</b></td><td>' + prevW.darts + '</td></tr>' +
-      '<tr><td>Czas gry</td><td><b>' + hrs(curW.ms) + '</b></td><td>' + hrs(prevW.ms) + '</td></tr></table>' +
-      svg +
-      '<div style="font-size:11px;color:#9ca3af">Kolor = liczba lotek w dniu (najedź na kratkę). Razem: ' + sorted.length + ' dni, ' + raws.length + ' meczów, ' + totalDarts + ' lotek.</div>');
+      '<tr><td>Czas gry</td><td><b>' + hrs(curW.ms) + '</b></td><td>' + hrs(prevW.ms) + '</td></tr></table>' + (wide ? '' : cal)) +
+      (wide ? uiCard('Ostatnie 12 miesięcy', 'act', cal, 'ads-span2') + activityWhen(raws) + activityWeeks(days, keyOf, dow) : '');
   },
 });
+
+/** Pełny ekran: kiedy grasz – lotki wg dnia tygodnia i pory dnia (z indeksu, bez API). */
+function activityWhen(raws) {
+  const dow = [0, 0, 0, 0, 0, 0, 0], hr = [0, 0, 0, 0, 0, 0];
+  for (const s of raws) { const d = new Date(s.finishedAt), v = s.darts || 0; dow[(d.getDay() + 6) % 7] += v; hr[Math.floor(d.getHours() / 4)] += v; }
+  const bars = (vals, labels) => {
+    const max = Math.max(1, ...vals), top = vals.indexOf(Math.max(...vals));
+    return '<div style="display:flex;align-items:flex-end;gap:6px;height:110px;margin:8px 0 4px">' + vals.map((v, i) =>
+      '<div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:4px;height:100%;justify-content:flex-end" title="' + labels[i] + ': ' + v + ' lotek">' +
+      '<span style="font-size:10px;color:#94a3b8">' + (v ? Math.round((v / vals.reduce((a, b) => a + b, 0)) * 100) + '%' : '') + '</span>' +
+      '<span style="display:block;width:100%;max-width:34px;border-radius:5px 5px 2px 2px;background:' + (i === top ? '#22c55e' : '#3b82f6') + ';height:' + Math.max(2, (v / max) * 80) + 'px"></span>' +
+      '<span style="font-size:11px;color:#94a3b8">' + labels[i] + '</span></div>').join('') + '</div>';
+  };
+  return uiCard('Kiedy grasz', 'calc', '<div style="font-size:12px;color:#9ca3af">Lotki wg dnia tygodnia</div>' + bars(dow, ['pn', 'wt', 'śr', 'cz', 'pt', 'so', 'nd']) +
+    '<div style="font-size:12px;color:#9ca3af;margin-top:10px">Lotki wg pory dnia</div>' + bars(hr, ['0–4', '4–8', '8–12', '12–16', '16–20', '20–24']));
+}
+
+/** Pełny ekran: lotki i dni gry w ostatnich 12 tygodniach (od poniedziałku). */
+function activityWeeks(days, keyOf, dow) {
+  const W = [];
+  for (let w = 11; w >= 0; w--) {
+    let darts = 0, n = 0;
+    for (let i = 0; i < 7; i++) { const d = days[keyOf(dow + w * 7 - i)]; if (d && dow + w * 7 - i >= 0) { darts += d.darts; n++; } }
+    W.push({ darts, n, label: keyOf(dow + w * 7).slice(5).split('-').reverse().join('.') });
+  }
+  const max = Math.max(1, ...W.map((x) => x.darts));
+  return uiCard('Ostatnie 12 tygodni', 'other', '<div style="display:flex;align-items:flex-end;gap:6px;height:170px;margin-top:8px">' + W.map((x, i) =>
+    '<div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:4px;height:100%;justify-content:flex-end" title="tydzień od ' + x.label + ': ' + x.darts + ' lotek, ' + x.n + ' dni">' +
+    '<span style="font-size:10px;color:#94a3b8">' + (x.darts || '') + '</span>' +
+    '<span style="display:block;width:100%;max-width:40px;border-radius:5px 5px 2px 2px;background:' + (i === W.length - 1 ? '#22c55e' : '#3b82f6') + ';height:' + Math.max(2, (x.darts / max) * 120) + 'px"></span>' +
+    '<span style="font-size:10px;color:#94a3b8">' + x.label + '</span><span style="font-size:10px;color:#64748b">' + x.n + ' d.</span></div>').join('') + '</div>' +
+    '<div style="font-size:11px;color:#9ca3af;margin-top:6px">Słupek = lotki w tygodniu (od poniedziałku), pod spodem dni z grą. Zielony = bieżący tydzień.</div>', 'ads-span2');
+}
+
+// ===== src/modules/coach-kb.js =====
+// ---------------------------------------------------------------------------
+// modules/coach-kb.js – baza wiedzy trenera (same dane, nic nie rejestruje)
+//
+// Używa jej moduł coach.js: wybiera ćwiczenia i wskazówki pasujące do słabych stron gracza
+// (losowanie z ziarnem dnia, więc ekran zmienia się codziennie).
+//
+// COACH_DRILLS[]:  { id, name, area[1–2], avg[min,max], min (minuty), how, goal, app|null, needs[] }
+//   Placeholdery w how/goal/app (engine je podstawia; ćwiczenie pomijane, gdy brak wartości):
+//   {D} najsłabszy double, {D2} drugi najsłabszy, {Dfav} najczęstszy double kończący,
+//   {T} pole punktowania (T20/T19), {avg} obecna średnia, {bot} poziom bota, {rc} przedział Random Checkout.
+//   needs[] = dokładnie te placeholdery, których używa ćwiczenie.
+// COACH_TIPS[]:    { id, area[], text } – bez placeholderów.
+// COACH_BENCH[]:   orientacyjne normy amatorów wg dolnej granicy średniej (501, double-out):
+//   co (CO% = trafione / lotki w double), t100 (tury 100+ na leg), dartsLeg (lotki na wygrany leg),
+//   bobs (wynik Bob's 27, Allow Negative; z modelu: trafienie double ≈ CO%). Wartości szacunkowe, nie pomiar.
+// COACH_CHECKOUTS: { pozostało: 'droga' } – double-out, ostatnia lotka zawsze Dn albo DB.
+// COACH_OPENERS[]: krótkie hasła na start ekranu.
+// Obszary: scoring, doubles, checkout, consistency, stamina, warmup, routine, variety, bobs, mental, technique.
+// ---------------------------------------------------------------------------
+
+const COACH_DRILLS = [
+  // --- double ---
+  {
+    id: 'dr-doubles-atc',
+    name: 'Dookoła tarczy na doublach',
+    area: ['doubles'],
+    avg: [0, 200],
+    min: 15,
+    how: 'Rzucaj kolejno w D1, D2 … D20, na końcu w bulla. Na następne pole przechodzisz dopiero po trafieniu.',
+    goal: 'Policz lotki na całą rundę i próbuj zejść poniżej poprzedniego wyniku.',
+    app: 'Around the Clock – tylko double',
+    needs: [],
+  },
+  {
+    id: 'dr-doubles-weak30',
+    name: '30 lotek w najsłabszy double',
+    area: ['doubles'],
+    avg: [0, 200],
+    min: 10,
+    how: '10 serii po 3 lotki w {D}. Po każdej serii wyjmij lotki i zrób pełną rutynę, jak w meczu – bez rzucania „seriami z automatu”.',
+    goal: 'Zapisz trafienia na 30 lotek w {D}; za tydzień powtórz i porównaj.',
+    app: null,
+    needs: ['D'],
+  },
+  {
+    id: 'dr-doubles-pair',
+    name: 'Dwa słabe doubly na zmianę',
+    area: ['doubles'],
+    avg: [0, 200],
+    min: 10,
+    how: 'Na zmianę po 3 lotki w {D} i {D2}, razem 8 serii. Zmiana celu co serię wymusza celowanie od nowa, jak w meczu.',
+    goal: 'Licz trafienia osobno dla {D} i {D2} – sprawdź, który poprawia się szybciej.',
+    app: null,
+    needs: ['D', 'D2'],
+  },
+  {
+    id: 'dr-doubles-anchor',
+    name: 'Kotwica na ulubionym doublu',
+    area: ['doubles', 'mental'],
+    avg: [0, 200],
+    min: 10,
+    how: '9 lotek w {Dfav} na złapanie pewności, potem 9 w {D}, na koniec znów 3 w {Dfav}. Przenosisz dobre czucie na słabe pole.',
+    goal: 'Porównaj trafienia w {D} z {Dfav}; różnica ma maleć z tygodnia na tydzień.',
+    app: null,
+    needs: ['Dfav', 'D'],
+  },
+  {
+    id: 'dr-doubles-three-in-row',
+    name: 'Trzy serie z rzędu',
+    area: ['doubles', 'mental'],
+    avg: [35, 200],
+    min: 10,
+    how: 'Musisz trafić {D} w trzech kolejnych seriach (min. raz na 3 lotki). Seria bez trafienia zeruje licznik.',
+    goal: 'Zapisz, ile serii zajęło zaliczenie, i próbuj to pobić.',
+    app: null,
+    needs: ['D'],
+  },
+  {
+    id: 'dr-doubles-one-dart',
+    name: 'Jedna lotka na double',
+    area: ['doubles'],
+    avg: [30, 200],
+    min: 10,
+    how: 'Rzucasz jedną lotką, wyjmujesz ją i zaczynasz rutynę od nowa. Cele na zmianę: D16, D20, D8 i {D}.',
+    goal: '30 pojedynczych lotek, licz procent – to najbliższe meczowej „ostatniej lotce”.',
+    app: null,
+    needs: ['D'],
+  },
+  {
+    id: 'dr-doubles-halving',
+    name: 'Z 32 w dół',
+    area: ['doubles', 'checkout'],
+    avg: [30, 200],
+    min: 10,
+    how: 'Zostaw sobie 32 i graj jak w meczu: single 16 zostawia 16 (D8), single 8 zostawia 8 (D4) itd. Pudło poza pole – zostajesz.',
+    goal: 'Średnia liczba lotek do zamknięcia z 10 prób; poniżej 6 to dobry wynik.',
+    app: null,
+    needs: [],
+  },
+  {
+    id: 'dr-doubles-small',
+    name: 'Małe reszty bez busta',
+    area: ['doubles', 'checkout'],
+    avg: [0, 60],
+    min: 10,
+    how: 'Losowe reszty do 40. Uczysz się, gdzie celować, by pudło w single zostawiło parzystą resztę, a nie busta.',
+    goal: 'Skuteczność na 20 checkoutach; zero bustów to cel równie ważny jak trafienia.',
+    app: 'Random Checkout 2–40',
+    needs: [],
+  },
+
+  // --- Bob's 27 ---
+  {
+    id: 'dr-bobs-standard',
+    name: 'Bob\'s 27 – runda kontrolna',
+    area: ['bobs', 'doubles'],
+    avg: [0, 200],
+    min: 15,
+    how: '3 lotki w każdy double od D1 do D20 i w bulla. Trafienie dodaje wartość doubla, trzy pudła ją odejmują.',
+    goal: 'Porównaj wynik ze średnią z ostatnich 5 rund – liczy się trend, nie jedna runda.',
+    app: 'Bob\'s 27',
+    needs: [],
+  },
+  {
+    id: 'dr-bobs-reverse',
+    name: 'Bob\'s 27 od tyłu',
+    area: ['bobs', 'mental'],
+    avg: [40, 200],
+    min: 15,
+    how: 'Kolejność od D20 w dół. Wysokie doubly na starcie, gdy pudło kosztuje dużo – uczysz się spokoju pod stratą.',
+    goal: 'Porównaj z kolejnością 1–20; różnica ponad 50 pkt znaczy, że start Cię spina.',
+    app: 'Bob\'s 27, kolejność 20-1',
+    needs: [],
+  },
+  {
+    id: 'dr-bobs-survive',
+    name: 'Bob\'s 27 – przetrwaj',
+    area: ['bobs', 'mental'],
+    avg: [45, 200],
+    min: 15,
+    how: 'Tryb bez ujemnego wyniku: zejście do zera kończy grę. Każdy double grasz o „życie”, więc presja jest prawdziwa.',
+    goal: 'Najpierw dojdź do D10, potem do D20, w końcu do bulla bez odpadnięcia.',
+    app: 'Bob\'s 27, tryb Normal',
+    needs: [],
+  },
+  {
+    id: 'dr-bobs-halfway',
+    name: 'Bob\'s 27 z kontrolą w połowie',
+    area: ['bobs', 'consistency'],
+    avg: [30, 200],
+    min: 15,
+    how: 'Zwykła runda, ale po D10 zanotuj wynik. Druga połowa tarczy wybacza mniej, bo pudła kosztują więcej.',
+    goal: 'Wynik po D10 nie niższy niż 27 – wtedy cała runda zwykle kończy się na plusie.',
+    app: 'Bob\'s 27',
+    needs: [],
+  },
+
+  // --- checkout ---
+  {
+    id: 'dr-rc-weak',
+    name: 'Random Checkout w słabym przedziale',
+    area: ['checkout'],
+    avg: [0, 200],
+    min: 15,
+    how: 'Losowe zamknięcia z przedziału {rc}. Przed każdą turą powiedz w myślach całą drogę, dopiero potem rzucaj.',
+    goal: 'Skuteczność na 20 próbach w {rc}; powtórz za tydzień i porównaj.',
+    app: 'Random Checkout {rc}',
+    needs: ['rc'],
+  },
+  {
+    id: 'dr-rc-41-60',
+    name: 'Single i double',
+    area: ['checkout'],
+    avg: [0, 55],
+    min: 10,
+    how: 'Reszty 41–60 zamykasz singlem i doublem. Nie rzucaj tu w treble – single ustawiający jest pewniejszy.',
+    goal: 'Policz zamknięcia na 20 prób; cel to więcej niż połowa w 2 turach.',
+    app: 'Random Checkout 41–60',
+    needs: [],
+  },
+  {
+    id: 'dr-rc-61-100',
+    name: 'Zamknięcia 61–100',
+    area: ['checkout'],
+    avg: [40, 200],
+    min: 15,
+    how: 'Treble plus double albo bezpieczna ustawka na dwie tury. Ważne: po pudle w treble wiedz od razu, co dalej.',
+    goal: 'Skuteczność na 20 próbach; zapisuj osobno zamknięcia w pierwszej turze.',
+    app: 'Random Checkout 61–100',
+    needs: [],
+  },
+  {
+    id: 'dr-rc-101-130',
+    name: 'Zamknięcia 101–130',
+    area: ['checkout', 'scoring'],
+    avg: [55, 200],
+    min: 15,
+    how: 'Trzylotkowe drogi i ustawki. Jeśli pierwsza lotka chybi, druga ma zostawić Ci double na następną turę.',
+    goal: 'Policz, w ilu próbach na 20 kończysz w maks. 2 turach.',
+    app: 'Random Checkout 101–130',
+    needs: [],
+  },
+  {
+    id: 'dr-rc-big',
+    name: 'Duże zamknięcia 131–170',
+    area: ['checkout', 'scoring'],
+    avg: [70, 200],
+    min: 15,
+    how: 'Pierwsze dwie lotki w treble, trzecia w double albo bulla. Uczysz się też, jak zostawić dobrą resztę po pudle.',
+    goal: 'Ile razy na 20 kończysz w 2 turach; nawet 3–4 to przyzwoity wynik.',
+    app: 'Random Checkout 131–170',
+    needs: [],
+  },
+  {
+    id: 'dr-121-ladder',
+    name: 'Drabinka 121',
+    area: ['checkout', 'mental'],
+    avg: [55, 200],
+    min: 15,
+    how: 'Masz 9 lotek na zamknięcie 121. Udało się – następny cel 122. Nie – wracasz do 121.',
+    goal: 'Najwyższa osiągnięta liczba w 15 minut; zapisz i pobijaj.',
+    app: null,
+    needs: [],
+  },
+  {
+    id: 'dr-61-ladder',
+    name: 'Drabinka od 61',
+    area: ['checkout'],
+    avg: [25, 60],
+    min: 15,
+    how: 'Masz 6 lotek na zamknięcie 61. Udało się – cel rośnie o 1. Nie – cofasz się o 1 (nie niżej niż 61).',
+    goal: 'Najwyższa osiągnięta liczba w 15 minut.',
+    app: null,
+    needs: [],
+  },
+  {
+    id: 'dr-setup-leave',
+    name: 'Ustawka na 32 lub 40',
+    area: ['checkout'],
+    avg: [40, 200],
+    min: 10,
+    how: 'Zaczynasz od reszt 90–130 i jedną turą masz zostawić 32, 40 albo 36. Nie kończysz – tylko ustawiasz.',
+    goal: 'W ilu z 15 tur zostawiasz dobry double; cel: ponad połowa.',
+    app: null,
+    needs: [],
+  },
+  {
+    id: 'dr-setup-fav',
+    name: 'Zawsze na ulubiony double',
+    area: ['checkout', 'doubles'],
+    avg: [35, 200],
+    min: 20,
+    how: 'X01 z botem: gdy reszta spadnie poniżej 100, każda ustawka ma prowadzić na {Dfav}. Pilnuj drogi, nawet kosztem punktów.',
+    goal: 'Policz, ile razy na 5 legów faktycznie stanąłeś na {Dfav}.',
+    app: 'X01 501 z botem {bot}',
+    needs: ['Dfav', 'bot'],
+  },
+  {
+    id: 'dr-route-quiz',
+    name: 'Quiz dróg zamknięcia',
+    area: ['checkout'],
+    avg: [30, 200],
+    min: 5,
+    how: 'Bez rzucania: losuj liczby 41–170 i w 3 sekundy podaj drogę oraz plan B po pudle pierwszej lotki.',
+    goal: 'Ile z 20 liczb rozwiązujesz bez wahania; sprawdzaj z tabelą.',
+    app: null,
+    needs: [],
+  },
+
+  // --- scoring ---
+  {
+    id: 'dr-scoring-9',
+    name: '9 lotek w pole punktowania',
+    area: ['scoring'],
+    avg: [30, 200],
+    min: 15,
+    how: '10 serii po 9 lotek (3 tury) w {T}. Liczysz punkty każdej serii, między seriami krótka przerwa.',
+    goal: 'Suma serii ÷ 3 = średnia na turę; cel: {avg} + 5.',
+    app: null,
+    needs: ['T', 'avg'],
+  },
+  {
+    id: 'dr-scoring-tons',
+    name: 'Polowanie na 100+',
+    area: ['scoring'],
+    avg: [45, 200],
+    min: 15,
+    how: '20 tur w {T}. Każda tura z pełną rutyną, bez pośpiechu między lotkami.',
+    goal: 'Policz tury 100+ na 20; cel: o 1–2 więcej niż ostatnim razem.',
+    app: null,
+    needs: ['T'],
+  },
+  {
+    id: 'dr-scoring-segment',
+    name: 'Cały segment 20',
+    area: ['scoring', 'technique'],
+    avg: [0, 45],
+    min: 10,
+    how: 'Celujesz w T20, ale liczysz tylko, czy lotka została w segmencie 20 (single, double, treble). Średnia {avg} rośnie od trzymania się segmentu.',
+    goal: 'Lotki w segmencie 20 na 60 rzuconych; 40+ to solidny poziom.',
+    app: null,
+    needs: ['avg'],
+  },
+  {
+    id: 'dr-scoring-switch',
+    name: 'Przełącznik T20/T19',
+    area: ['scoring'],
+    avg: [45, 200],
+    min: 10,
+    how: 'Rzucasz w T20; gdy dwie lotki zasłonią treble, trzecią od razu w T19. Decyzja ma być automatyczna, bez zastanawiania.',
+    goal: '20 tur; licz, ile razy przełączenie dało 40+ z ostatniej lotki.',
+    app: null,
+    needs: [],
+  },
+  {
+    id: 'dr-scoring-first9',
+    name: 'Mocny start legu',
+    area: ['scoring', 'warmup'],
+    avg: [30, 200],
+    min: 10,
+    how: 'Zaczynasz 501 i grasz tylko 3 tury, potem nowy leg. 10 powtórzeń.',
+    goal: 'Średnia z pierwszych 9 lotek (suma ÷ 3) ma być wyższa niż Twoje {avg}.',
+    app: 'X01 501 solo',
+    needs: ['avg'],
+  },
+  {
+    id: 'dr-scoring-shanghai',
+    name: 'Shanghai',
+    area: ['scoring', 'variety'],
+    avg: [0, 200],
+    min: 10,
+    how: 'Runda za rundą celujesz w kolejne liczby; single, double i treble tej samej liczby w jednej turze kończy grę.',
+    goal: 'Średni wynik z 3 gier – śledź go co tydzień.',
+    app: 'Shanghai',
+    needs: [],
+  },
+  {
+    id: 'dr-scoring-trebles-tour',
+    name: 'Wycieczka po treblach',
+    area: ['scoring', 'variety'],
+    avg: [50, 200],
+    min: 15,
+    how: 'Po 9 lotek w T20, T19, T18 i T17. Rzadziej trenowane treble przydają się w grze Cricket i przy ustawkach.',
+    goal: 'Trafienia w treble na każdym polu; najsłabsze dostaje dodatkowe 9 lotek.',
+    app: null,
+    needs: [],
+  },
+  {
+    id: 'dr-scoring-solo-501',
+    name: 'Solo 501 na liczbę lotek',
+    area: ['scoring', 'consistency'],
+    avg: [0, 200],
+    min: 20,
+    how: '5 legów 501 bez rywala. Bez presji bota widzisz czystą formę rzutu.',
+    goal: 'Średnia lotek na leg z 5 legów; próbuj ją obniżyć o 3 w ciągu miesiąca.',
+    app: 'X01 501 solo',
+    needs: [],
+  },
+
+  // --- równość ---
+  {
+    id: 'dr-cons-bot-series',
+    name: 'Seria równych legów',
+    area: ['consistency'],
+    avg: [0, 200],
+    min: 25,
+    how: '5 legów 501 z botem {bot}. Zapisz lotki w każdym legu; ważniejsza od rekordu jest różnica najlepszy–najgorszy.',
+    goal: 'Rozrzut (najgorszy minus najlepszy leg) poniżej 12 lotek.',
+    app: 'X01 501 z botem {bot}',
+    needs: ['bot'],
+  },
+  {
+    id: 'dr-cons-floor',
+    name: 'Podłoga 41',
+    area: ['consistency', 'scoring'],
+    avg: [55, 200],
+    min: 15,
+    how: '20 tur w {T}. Nie gonisz maksa – liczysz tylko tury poniżej 41, bo to one psują średnią.',
+    goal: 'Mniej niż 4 tury poniżej 41 na 20.',
+    app: null,
+    needs: ['T'],
+  },
+  {
+    id: 'dr-cons-routine',
+    name: 'Ta sama rutyna 30 razy',
+    area: ['consistency', 'technique'],
+    avg: [0, 200],
+    min: 15,
+    how: '30 tur w {T}. Oceniasz tylko rutynę: stopa, oddech, wzrok na celu, równy rytm 3 lotek. Wynik punktowy ignorujesz.',
+    goal: 'Ile tur na 30 było wykonanych dokładnie według rutyny (0/1).',
+    app: null,
+    needs: ['T'],
+  },
+
+  // --- wytrzymałość ---
+  {
+    id: 'dr-stamina-block',
+    name: 'Długi blok z kontrolą',
+    area: ['stamina'],
+    avg: [0, 200],
+    min: 30,
+    how: '9 legów 501 z botem {bot} bez dłuższych przerw. Zapisuj średnią co 3 legi.',
+    goal: 'Średnia z ostatnich 3 legów nie niższa o więcej niż 5 od pierwszych 3.',
+    app: 'X01 501 z botem {bot}',
+    needs: ['bot'],
+  },
+  {
+    id: 'dr-stamina-doubles-end',
+    name: 'Double na zmęczeniu',
+    area: ['stamina', 'doubles'],
+    avg: [0, 200],
+    min: 10,
+    how: 'Na początku i na końcu dłuższej sesji po 30 lotek w {D}. Ten sam cel, inne zmęczenie.',
+    goal: 'Wynik końcowy nie gorszy o więcej niż 2 trafienia od początkowego.',
+    app: null,
+    needs: ['D'],
+  },
+  {
+    id: 'dr-stamina-intervals',
+    name: 'Interwały 20/5',
+    area: ['stamina', 'routine'],
+    avg: [0, 200],
+    min: 30,
+    how: '20 minut gry, 5 minut przerwy (siadasz, woda, rozluźnienie barku). Trzy takie bloki.',
+    goal: 'Porównaj średnią z trzeciego bloku z pierwszym – spadek ponad 5 pkt to sygnał, by skracać sesje.',
+    app: null,
+    needs: [],
+  },
+
+  // --- rozgrzewka ---
+  {
+    id: 'dr-warm-5',
+    name: 'Rozgrzewka 5 minut',
+    area: ['warmup'],
+    avg: [0, 200],
+    min: 5,
+    how: 'Po 6 lotek w 20, 19 i bulla, potem po 3 w D16, D20, D8. Bez liczenia punktów, luźne ramię, płynny rytm.',
+    goal: 'Kończysz po 3 turach z rzędu ze wszystkimi lotkami w segmencie 20.',
+    app: null,
+    needs: [],
+  },
+  {
+    id: 'dr-warm-atc',
+    name: 'Rozgrzewka dookoła tarczy',
+    area: ['warmup'],
+    avg: [0, 200],
+    min: 5,
+    how: 'Pola 1–20 i bull, każde trafienie w segment się liczy. Szybka rozgrzewka, która przy okazji mierzy formę dnia.',
+    goal: 'Zapisuj liczbę lotek – wyraźnie gorszy wynik niż zwykle to znak, by dłużej się rozgrzać.',
+    app: 'Around the Clock',
+    needs: [],
+  },
+  {
+    id: 'dr-warm-easy-bot',
+    name: 'Leg na rozruch',
+    area: ['warmup'],
+    avg: [0, 200],
+    min: 5,
+    how: 'Zanim zagrasz z botem {bot}, zagraj jeden leg z botem ok. 10 pkt słabszym. Wynik nieważny – łapiesz rytm.',
+    goal: 'Pierwszy „prawdziwy” leg ma mieć średnią zbliżoną do Twojej zwykłej.',
+    app: 'X01 501 z botem',
+    needs: ['bot'],
+  },
+  {
+    id: 'dr-warm-fav-first',
+    name: 'Najpierw pewny double',
+    area: ['warmup', 'doubles'],
+    avg: [0, 200],
+    min: 5,
+    how: 'Pierwsze lotki dnia w {Dfav}: 3 trafienia i dopiero wtedy przechodzisz do punktowania.',
+    goal: 'Policz lotki potrzebne na 3 trafienia – to szybki test, jak „siedzi” dziś ręka.',
+    app: null,
+    needs: ['Dfav'],
+  },
+
+  // --- rytm treningu ---
+  {
+    id: 'dr-routine-15',
+    name: 'Sesja w 15 minut',
+    area: ['routine'],
+    avg: [0, 200],
+    min: 15,
+    how: '5 minut rozgrzewki, 5 minut w {D}, 5 minut Random Checkout {rc}. Krótko, ale z jednym konkretnym celem.',
+    goal: 'Zapisz trafienia w {D} i skuteczność checkoutów – dwie liczby na dzień.',
+    app: null,
+    needs: ['D', 'rc'],
+  },
+  {
+    id: 'dr-routine-log',
+    name: 'Dziennik jednej liczby',
+    area: ['routine'],
+    avg: [0, 200],
+    min: 5,
+    how: 'Po treningu zapisz jedną liczbę (np. trafienia w {D} na 30 lotek) i jedno zdanie, co działało.',
+    goal: 'Wpis po każdym treningu przez 2 tygodnie – potem porównaj pierwszy i ostatni tydzień.',
+    app: null,
+    needs: ['D'],
+  },
+  {
+    id: 'dr-routine-3x20',
+    name: 'Trzy razy po 20 minut',
+    area: ['routine'],
+    avg: [0, 200],
+    min: 20,
+    how: 'W tym tygodniu zamiast jednej długiej sesji zrób trzy po 20 minut w różne dni. Każda z jednym tematem.',
+    goal: '3 dni z treningiem w tygodniu – liczy się regularność, nie suma godzin.',
+    app: null,
+    needs: [],
+  },
+
+  // --- różnorodność ---
+  {
+    id: 'dr-var-cricket',
+    name: 'Cricket z botem',
+    area: ['variety', 'scoring'],
+    avg: [30, 200],
+    min: 20,
+    how: 'Cricket wymusza treble poza T20 (19, 18, 17…) i myślenie taktyczne. Dobra odmiana po kilku dniach samego X01.',
+    goal: 'Licz trafione treble w grze; cel: więcej niż w poprzedniej.',
+    app: 'Cricket',
+    needs: [],
+  },
+  {
+    id: 'dr-var-301',
+    name: 'Krótkie 301',
+    area: ['variety', 'checkout'],
+    avg: [30, 200],
+    min: 20,
+    how: 'Legi 301 z botem {bot}: mniej punktowania, więcej zamknięć na godzinę gry.',
+    goal: 'Skuteczność na doublach w 301 porównaj ze swoim CO% w 501.',
+    app: 'X01 301 z botem {bot}',
+    needs: ['bot'],
+  },
+  {
+    id: 'dr-var-no-x01',
+    name: 'Dzień bez X01',
+    area: ['variety'],
+    avg: [0, 200],
+    min: 25,
+    how: 'Jedna sesja tylko w innych trybach: Bob\'s 27, Cricket i Around the Clock. Świeży bodziec, inne cele.',
+    goal: 'Zapisz po jednym wyniku z każdego trybu jako punkt odniesienia.',
+    app: null,
+    needs: [],
+  },
+  {
+    id: 'dr-var-atc-trebles',
+    name: 'Around the Clock na treble',
+    area: ['variety', 'technique'],
+    avg: [55, 200],
+    min: 15,
+    how: 'Kolejno T1 … T20, przejście dalej dopiero po trafieniu trebla. Uczy celowania w małe pola w każdym miejscu tarczy.',
+    goal: 'Liczba lotek na pełną rundę; poniżej 100 to mocny wynik.',
+    app: 'Around the Clock – tylko treble',
+    needs: [],
+  },
+
+  // --- głowa ---
+  {
+    id: 'dr-mental-match-dart',
+    name: 'Lotka meczowa',
+    area: ['mental', 'doubles'],
+    avg: [0, 200],
+    min: 10,
+    how: 'Wyobraź sobie leg decydujący: jedna lotka w {D} na mecz. Pełna rutyna, rzut, odejście od linii. 10 razy, rozłożone w sesji.',
+    goal: 'Trafienia na 10 – i czy rutyna była za każdym razem identyczna.',
+    app: null,
+    needs: ['D'],
+  },
+  {
+    id: 'dr-mental-must-hit',
+    name: 'Nie kończysz, dopóki…',
+    area: ['mental', 'doubles'],
+    avg: [30, 200],
+    min: 10,
+    how: 'Na koniec sesji trafiasz {Dfav}, a potem {D}. Pudło w serii na {D} cofa Cię do {Dfav}.',
+    goal: 'Liczba lotek do zaliczenia obu – zapisuj i skracaj.',
+    app: null,
+    needs: ['Dfav', 'D'],
+  },
+  {
+    id: 'dr-mental-bot-up',
+    name: 'Bot o poziom wyżej',
+    area: ['mental'],
+    avg: [0, 200],
+    min: 20,
+    how: 'Graj z botem ok. 5 pkt mocniejszym niż {bot}. Przegrane legi są wpisane w plan – ćwiczysz grę, gdy wynik ucieka.',
+    goal: 'Wygraj 1 leg na 5; gdy wygrywasz 2 z 5, podnieś poziom.',
+    app: 'X01 501 z botem',
+    needs: ['bot'],
+  },
+  {
+    id: 'dr-mental-reset',
+    name: 'Reset po złej turze',
+    area: ['mental', 'consistency'],
+    avg: [0, 200],
+    min: 20,
+    how: 'X01 z botem {bot}: po każdej turze poniżej 26 zrób świadomy reset – krok w tył, długi wydech, jedno słowo-klucz.',
+    goal: 'Policz, jak często tura po złej turze daje 45+.',
+    app: 'X01 501 z botem {bot}',
+    needs: ['bot'],
+  },
+
+  // --- technika ---
+  {
+    id: 'dr-tech-follow',
+    name: 'Rzut z dokończeniem',
+    area: ['technique'],
+    avg: [0, 200],
+    min: 10,
+    how: '10 minut spokojnych rzutów w {T}: ręka po wypuszczeniu lotki kończy ruch wyprostowana, wskazując cel. Bez liczenia punktów.',
+    goal: 'Na koniec 10 tur – ile lotek zostało w segmencie.',
+    app: null,
+    needs: ['T'],
+  },
+  {
+    id: 'dr-tech-stance',
+    name: 'Kontrola ustawienia',
+    area: ['technique', 'consistency'],
+    avg: [0, 200],
+    min: 15,
+    how: 'Zaznacz taśmą miejsce przedniej stopy i rzucaj zawsze z niego. Nagraj telefonem z boku 2–3 tury w {T}.',
+    goal: 'Na nagraniu sprawdź, czy łokieć zostaje wysoko, a głowa nie rusza się w czasie rzutu.',
+    app: null,
+    needs: ['T'],
+  },
+  {
+    id: 'dr-tech-bull',
+    name: 'Grupowanie na bullu',
+    area: ['technique'],
+    avg: [40, 200],
+    min: 10,
+    how: '20 tur w bulla. Bull jest na środku, więc błąd w każdą stronę widać tak samo – to lustro Twojego rozrzutu.',
+    goal: 'Lotki w bullu (25 lub 50) na 60 rzuconych; zapisz też, w którą stronę uciekają pudła.',
+    app: null,
+    needs: [],
+  },
+  {
+    id: 'dr-tech-rhythm',
+    name: 'Stały rytm',
+    area: ['technique'],
+    avg: [0, 200],
+    min: 10,
+    how: '20 tur w {T} w równym tempie: w myślach „cel – zamach – rzut”. Ten sam czas na każdą lotkę, bez pośpiechu i bez zawieszania.',
+    goal: 'Ile tur na 20 miało równy rytm wszystkich trzech lotek.',
+    app: null,
+    needs: ['T'],
+  },
+  {
+    id: 'dr-tech-aim-dart',
+    name: 'Celuj w pierwszą lotkę',
+    area: ['technique', 'scoring'],
+    avg: [40, 200],
+    min: 10,
+    how: 'Pierwsza lotka w {T}, dwie kolejne celujesz w nią, nie w pole. Uczysz się powtarzać ten sam rzut.',
+    goal: 'Ile tur na 20 ma wszystkie 3 lotki w tym samym segmencie.',
+    app: null,
+    needs: ['T'],
+  },
+];
+
+const COACH_TIPS = [
+  // --- scoring ---
+  { id: 'tp-scoring-segment', area: ['scoring'], text: 'Średnią robi nie T20, tylko unikanie 1 i 5. Tura 20-20-20 to 60 – lepsza niż T20 i dwa pudła w jedynkę.' },
+  { id: 'tp-scoring-center', area: ['scoring', 'technique'], text: 'Przy dużym rozrzucie (średnia poniżej ~35) celowanie bliżej środka tarczy daje statystycznie więcej punktów niż w T20. Gdy grupowanie się zacieśni, wróć do T20.' },
+  { id: 'tp-scoring-t19', area: ['scoring'], text: 'Gdy dwie lotki zasłaniają T20, trzecią rzuć w T19. Lepiej świadomie zmienić cel, niż odbić się od własnych lotek.' },
+  { id: 'tp-scoring-t19-miss', area: ['scoring'], text: 'Jeśli często lądujesz w 5 i 1 obok T20, sprawdź T19: sąsiedzi to 7 i 3, więc pudło boli mniej. Porównaj średnie na treningu.' },
+  { id: 'tp-scoring-first9', area: ['scoring'], text: 'Pierwsze 9 lotek legu to najłatwiejsze punkty: nie myślisz jeszcze o zamknięciu. Jeśli tu tracisz, problemem jest rozgrzewka albo skupienie na starcie.' },
+  { id: 'tp-scoring-no-chase', area: ['scoring', 'mental'], text: 'Po dwóch trafionych treblach nie „dociskaj” trzeciej lotki. Ten sam rzut co poprzednie – 180 przychodzi z powtarzalności, nie z siły.' },
+  { id: 'tp-scoring-low-leave', area: ['scoring', 'checkout'], text: 'Przy reszcie ok. 170–200 myśl już o tym, co zostawisz. Czasem T19 zamiast T20 daje resztę z czystą drogą zamknięcia.' },
+
+  // --- double ---
+  { id: 'tp-doubles-d16', area: ['doubles'], text: 'D16 to dobry wybór domowego doubla: pudło w single zostawia 16 (D8), potem 8 (D4) i dalej. Masz kilka szans bez nowej ustawki.' },
+  { id: 'tp-doubles-d20', area: ['doubles'], text: 'D20 jest na górze tarczy, więc łatwo go „zobaczyć”, ale pudło w lewo daje 5, a w prawo 1 – obie reszty nieparzyste. Trenuj go, ale nie trzymaj się go na siłę.' },
+  { id: 'tp-doubles-inside', area: ['doubles'], text: 'Celuj w środek pola doubla lub odrobinę do środka tarczy. Pudło do środka to zwykle single i dalsza gra, pudło na zewnątrz to zero.' },
+  { id: 'tp-doubles-same-rhythm', area: ['doubles', 'technique'], text: 'Rzut na double nie powinien być wolniejszy ani ostrożniejszy niż na T20. Ten sam rytm, ta sama rutyna – zmienia się tylko cel.' },
+  { id: 'tp-doubles-favorite', area: ['doubles'], text: 'Miej dwa „domowe” doubly, na które ustawiasz się świadomie, np. D16 i D20. Reszta doubli wystarczy na poziomie „nie panikuję”.' },
+  { id: 'tp-doubles-count', area: ['doubles'], text: 'Licz skuteczność na doublach na lotki, nie na legi. 1 na 8 lotek to ok. 12% – i od tego warto zaczynać porównania.' },
+  { id: 'tp-doubles-d8', area: ['doubles'], text: 'D16 i D8 leżą z boku tarczy, gdzie pole doubla biegnie pionowo. Jeśli Twoje pudła idą głównie w górę i w dół, tam taki błąd częściej mieści się w polu niż na D20.' },
+  { id: 'tp-doubles-bull-late', area: ['doubles'], text: 'Bull na końcu checkoutu (np. 110, 170) to dla amatora rzadki gość. Jeśli masz wybór, wybierz drogę przez zwykły double.' },
+  { id: 'tp-doubles-small-stats', area: ['doubles'], text: 'Statystyki pojedynczego doubla z kilkunastu lotek to głównie szum. Wnioski wyciągaj z kilkudziesięciu prób.' },
+
+  // --- checkout ---
+  { id: 'tp-checkout-even', area: ['checkout'], text: 'Unikaj nieparzystych reszt pod double: z 33 musisz trafić single, zanim w ogóle rzucisz w double. Ustaw się na parzyste.' },
+  { id: 'tp-checkout-plan-b', area: ['checkout'], text: 'Przed checkoutem znaj też plan B: co rzucasz, gdy pierwsza lotka wpadnie w single zamiast trebla. Wahanie przy linii kosztuje więcej niż zła droga.' },
+  { id: 'tp-checkout-no-treble-low', area: ['checkout'], text: 'Przy resztach 41–60 rzucaj single, nie treble. Z 57 to S17 D20 – treble w tym miejscu częściej psuje drogę, niż ją skraca.' },
+  { id: 'tp-checkout-bogey', area: ['checkout'], text: 'Liczby 159, 162, 163, 165, 166, 168 i 169 nie dają się zamknąć trzema lotkami. Przy resztach powyżej 158 graj tak, by ich nie zostawić.' },
+  { id: 'tp-checkout-setup-shot', area: ['checkout'], text: 'Gdy nie masz zamknięcia, ostatnia lotka tury ma ustawić double, a nie dobić punkty. 40 lub 32 po turze to często lepiej niż 10 pkt więcej.' },
+  { id: 'tp-checkout-two-visits', area: ['checkout'], text: 'Reszty 100–130 to dla większości amatorów zadanie na dwie tury. Pierwsza tura ma zostawić prosty double, nie zamknąć za wszelką cenę.' },
+  { id: 'tp-checkout-say-route', area: ['checkout', 'mental'], text: 'Zanim podejdziesz do linii, powiedz w myślach całą drogę. Kiedy rzucasz, już nie liczysz – tylko celujesz.' },
+  { id: 'tp-checkout-36', area: ['checkout'], text: '36 (D18) i 40 (D20) wyglądają podobnie, ale z 36 po pudle w single zostaje 18 (D9). Znaj „łańcuchy” swoich doubli.' },
+  { id: 'tp-checkout-rc-range', area: ['checkout'], text: 'W Random Checkout trenuj ten przedział, w którym masz najsłabszą skuteczność, a nie ten, który najlepiej wychodzi. Wygodny trening rzadko coś zmienia.' },
+  { id: 'tp-checkout-odd-single', area: ['checkout'], text: 'Z nieparzystej reszty pod 40 rzucaj single, który zostawia D16 lub D20: z 37 to S5 D16, z 39 – S7 D16.' },
+
+  // --- równość ---
+  { id: 'tp-cons-bad-legs', area: ['consistency'], text: 'Średnią częściej podnosi wyeliminowanie słabych legów niż granie lepszych. Sprawdź, co dzieje się w Twoich najgorszych legach – zwykle to doubly albo dekoncentracja.' },
+  { id: 'tp-cons-routine', area: ['consistency', 'technique'], text: 'Równość zaczyna się od rutyny: to samo ustawienie stopy, ten sam chwyt, ten sam rytm. Bez tego każdy leg jest losowaniem od nowa.' },
+  { id: 'tp-cons-median', area: ['consistency'], text: 'Oceniaj formę po medianie z kilku sesji, nie po najlepszym dniu. Rekord pokazuje sufit, mediana – na co możesz liczyć w meczu.' },
+  { id: 'tp-cons-low-scores', area: ['consistency', 'scoring'], text: 'Licz tury poniżej 26. Każda taka tura to praktycznie 3 stracone lotki – ich eliminacja to najtańszy zysk średniej.' },
+  { id: 'tp-cons-same-darts', area: ['consistency'], text: 'Graj stale tymi samymi lotkami, lotkami tej samej wagi i z tymi samymi piórkami. Zmiana sprzętu „na poprawę formy” zwykle tylko dokłada zmienną.' },
+  { id: 'tp-cons-tempo', area: ['consistency'], text: 'Gdy legi Ci falują, zwolnij odrobinę między turami. Pośpiech po dobrej turze psuje równość tak samo jak nerwy po złej.' },
+
+  // --- wytrzymałość ---
+  { id: 'tp-stamina-stop', area: ['stamina'], text: 'Gdy forma spada wyraźnie przez kilka legów z rzędu, kończ sesję albo zrób przerwę. Trening na zmęczeniu utrwala gorszy rzut.' },
+  { id: 'tp-stamina-water', area: ['stamina'], text: 'Woda przy tarczy i krótka przerwa co 20–30 minut robią więcej dla długiej sesji niż kolejny leg „na przełamanie”.' },
+  { id: 'tp-stamina-shoulder', area: ['stamina', 'technique'], text: 'Jeśli pod koniec sesji lotki lądują niżej, zwykle męczy się bark i łokieć opada. Krótkie rozciąganie i przerwa wracają rzut na miejsce.' },
+  { id: 'tp-stamina-sit', area: ['stamina'], text: 'W meczu z botem siadaj albo odchodź od linii w czasie jego tury. Stanie przy tarczy cały czas męczy bardziej, niż się wydaje.' },
+  { id: 'tp-stamina-plan', area: ['stamina', 'routine'], text: 'Zaplanuj długość sesji przed startem. Granie „do skutku” kończy się zwykle na najgorszym legu dnia, a to zostaje w głowie.' },
+  { id: 'tp-stamina-focus', area: ['stamina', 'mental'], text: 'Spadek formy w długiej sesji to często zmęczenie głowy, nie ręki. Jeśli łapiesz się na rzucaniu bez rutyny, czas na przerwę.' },
+
+  // --- rozgrzewka ---
+  { id: 'tp-warmup-why', area: ['warmup'], text: 'Jeśli pierwsze legi sesji są wyraźnie słabsze od kolejnych, to nie pech – po prostu zaczynasz mecz bez rozgrzewki.' },
+  { id: 'tp-warmup-short', area: ['warmup'], text: 'Rozgrzewka nie musi być długa: 5 minut luźnych rzutów w 20, bulla i dwa ulubione doubly wystarcza większości graczy.' },
+  { id: 'tp-warmup-arm', area: ['warmup', 'technique'], text: 'Przed pierwszą lotką rozkręć bark i nadgarstek. Zimne mięśnie skracają zamach i lotki lecą niżej.' },
+  { id: 'tp-warmup-doubles', area: ['warmup', 'doubles'], text: 'W rozgrzewce rzuć też kilka lotek w doubly. Pierwszy double meczu nie powinien być pierwszym doublem dnia.' },
+  { id: 'tp-warmup-no-score', area: ['warmup'], text: 'W rozgrzewce nie licz punktów. Szukasz płynnego rytmu i czucia lotki, a nie wyniku.' },
+  { id: 'tp-warmup-same', area: ['warmup', 'routine'], text: 'Rób zawsze tę samą rozgrzewkę. Wtedy po kilku minutach wiesz, czy ręka „siedzi”, czy dziś trzeba odpuścić ambitny plan.' },
+
+  // --- rytm treningu ---
+  { id: 'tp-routine-short', area: ['routine'], text: 'Cztery sesje po 20 minut w tygodniu dają zwykle więcej niż jedna dwugodzinna. Mózg utrwala ruch między treningami, nie w ich trakcie.' },
+  { id: 'tp-routine-deliberate', area: ['routine'], text: 'Trening ma mieć cel i liczbę na końcu. Godzina luźnego rzucania to dobra zabawa, ale słaby trening.' },
+  { id: 'tp-routine-weakness', area: ['routine'], text: 'Najwięcej zyskujesz, trenując to, czego nie lubisz. Jeśli zawsze zaczynasz od T20, a doubly zostawiasz na koniec, odwróć kolejność.' },
+  { id: 'tp-routine-rest-day', area: ['routine'], text: 'Dzień przerwy po kilku dniach grania to nie strata. Często po nim rzucasz luźniej niż w czwartym dniu z rzędu.' },
+  { id: 'tp-routine-gap', area: ['routine'], text: 'Po dłuższej przerwie nie oczekuj od razu starej średniej. Pierwsze 2–3 sesje traktuj jako powrót rytmu, nie test formy.' },
+  { id: 'tp-routine-track', area: ['routine'], text: 'Zapisuj jedną liczbę z każdego treningu. Bez pomiaru łatwo wierzyć, że trenujesz dobrze, bo dużo rzucasz.' },
+  { id: 'tp-routine-match-vs-train', area: ['routine', 'variety'], text: 'Zachowaj proporcje: mniej więcej połowa czasu na ćwiczenia celowane, połowa na mecze. Same mecze utrwalają nawyki, same ćwiczenia nie uczą presji.' },
+  { id: 'tp-routine-sleep', area: ['routine'], text: 'Gorszy dzień po nieprzespanej nocy to fizjologia, nie spadek umiejętności. Nie oceniaj formy po jednej sesji.' },
+
+  // --- różnorodność ---
+  { id: 'tp-variety-cricket', area: ['variety'], text: 'Cricket ćwiczy treble 15–20 i bulla, czyli pola, których w X01 prawie nie dotykasz. Dobra odmiana raz w tygodniu.' },
+  { id: 'tp-variety-301', area: ['variety', 'checkout'], text: 'Gdy słabym punktem są zamknięcia, graj częściej 301: mniej punktowania, więcej checkoutów w tym samym czasie.' },
+  { id: 'tp-variety-one-mode', area: ['variety'], text: 'Jeśli od tygodni grasz tylko jeden tryb, Twoje statystyki mierzą głównie przyzwyczajenie. Nowy format szybko pokaże luki.' },
+  { id: 'tp-variety-bobs', area: ['variety', 'bobs'], text: 'Bob\'s 27 raz na kilka dni to najprostszy test wszystkich doubli naraz. Wynik szybko pokaże, które pola omijasz w meczach.' },
+  { id: 'tp-variety-atc', area: ['variety', 'technique'], text: 'Around the Clock zmusza do celowania w każde miejsce tarczy. To dobry sposób, by poczuć, że 3 i 11 też są do trafienia.' },
+  { id: 'tp-variety-fun', area: ['variety', 'mental'], text: 'Raz na jakiś czas zagraj coś tylko dla zabawy. Trening, który cieszy, łatwiej powtarzać przez miesiące.' },
+
+  // --- Bob's 27 ---
+  { id: 'tp-bobs-score', area: ['bobs'], text: 'W Bob\'s 27 każdy double liczy się tak samo jak w meczu: nie ma „łatwych” rund. Pełna rutyna przed każdą serią.' },
+  { id: 'tp-bobs-high-doubles', area: ['bobs', 'doubles'], text: 'W Bob\'s 27 najwięcej punktów tracisz na D15–D20 i bullu, bo pudło tam kosztuje 30–50. Jeśli wynik się nie poprawia, trenuj osobno górną połowę.' },
+  { id: 'tp-bobs-trend', area: ['bobs'], text: 'Wynik Bob\'s 27 mocno skacze między rundami. Patrz na średnią z kilku rund, a nie na pojedynczy rekord czy wpadkę.' },
+  { id: 'tp-bobs-negative', area: ['bobs', 'mental'], text: 'Wynik na minusie w Bob\'s 27 to norma dla większości amatorów. Liczy się kierunek, w którym idzie, a nie znak.' },
+  { id: 'tp-bobs-first-dart', area: ['bobs', 'doubles'], text: 'Pierwsza lotka w serii Bob\'s 27 jest najważniejsza – po trafieniu reszta rzuca się luźniej. Daj jej najwięcej uwagi.' },
+
+  // --- głowa ---
+  { id: 'tp-mental-process', area: ['mental'], text: 'Myśl o następnej lotce, nie o wyniku legu. Na wynik nie masz wpływu w tej sekundzie, na rzut – masz.' },
+  { id: 'tp-mental-breath', area: ['mental'], text: 'Przed lotką na mecz zrób jeden spokojny, długi wydech. Spowalnia tętno i rozluźnia ramię.' },
+  { id: 'tp-mental-key-word', area: ['mental', 'technique'], text: 'Wybierz jedno słowo-klucz do rzutu, np. „dokończ” albo „spokojnie”. Jedno, nie pięć wskazówek naraz.' },
+  { id: 'tp-mental-missed-double', area: ['mental', 'doubles'], text: 'Po pudle na double wróć do rutyny, a nie do analizy. Analizę zostaw na trening – w meczu tylko następna lotka.' },
+  { id: 'tp-mental-bot', area: ['mental'], text: 'Bot nie męczy się i nie denerwuje. Jeśli z nim przegrywasz końcówki, to dobry test – presja jest w Tobie, nie w rywalu.' },
+  { id: 'tp-mental-lead', area: ['mental'], text: 'Prowadząc w legu, nie zwalniaj i nie „pilnuj” wyniku. Rzucaj tak samo jak przy stanie 0:0.' },
+  { id: 'tp-mental-bad-day', area: ['mental'], text: 'Zły dzień zdarza się każdemu. Zamiast walczyć do nocy, zakończ sesję prostym ćwiczeniem, które wychodzi – głowa zapamięta dobry koniec.' },
+  { id: 'tp-mental-expect', area: ['mental'], text: 'Nawet zawodowcy trafiają double rzadziej niż co drugą lotkę. Pudło to część gry, a nie dowód, że „nie umiesz”.' },
+
+  // --- technika ---
+  { id: 'tp-tech-follow', area: ['technique'], text: 'Dokończ ruch: po wypuszczeniu lotki ręka idzie dalej w stronę celu. Urwany rzut to najczęstsza przyczyna lotek „pod” polem.' },
+  { id: 'tp-tech-elbow', area: ['technique'], text: 'Łokieć ma być punktem obrotu – w czasie zamachu stoi w miejscu, a podnosi się dopiero przy wypuszczeniu lotki.' },
+  { id: 'tp-tech-stance', area: ['technique'], text: 'Stój stabilnie, ciężar głównie na przedniej nodze, ciało bez kołysania. Każdy ruch tułowia to dodatkowy rozrzut.' },
+  { id: 'tp-tech-grip', area: ['technique'], text: 'Trzymaj lotkę na tyle mocno, żeby jej nie zgubić, i na tyle lekko, żeby palce nie bielały. Zaciśnięty chwyt psuje wypuszczenie.' },
+  { id: 'tp-tech-eyes', area: ['technique'], text: 'Patrz na mały punkt w polu, nie na całe pole. „Celuj w T20” to za mało – wybierz konkretne miejsce w treblu.' },
+  { id: 'tp-tech-video', area: ['technique'], text: 'Nagraj kilka tur telefonem z boku. Raz na miesiąc wystarczy, żeby zobaczyć, czy rzut nie zmienił się bez Twojej wiedzy.' },
+  { id: 'tp-tech-misses', area: ['technique'], text: 'Patrz, gdzie lądują pudła. Pudła stale w jedną stronę to błąd techniki do poprawienia; pudła we wszystkie strony to zwykle rytm i skupienie.' },
+  { id: 'tp-tech-one-change', area: ['technique', 'routine'], text: 'Zmieniaj w rzucie jedną rzecz naraz i daj jej co najmniej tydzień. Kilka zmian jednocześnie nie pozwoli ocenić, co pomogło.' },
+  { id: 'tp-tech-oche', area: ['technique', 'consistency'], text: 'Sprawdź raz wymiary: środek bulla na 173 cm, linia 237 cm od tarczy (od jej przedniej płaszczyzny). Inne ustawienie w domu zafałszuje statystyki.' },
+];
+
+// Orientacyjne normy amatorów (X01 501, double-out) – szacunek, nie pomiar.
+const COACH_BENCH = [
+  { avg: 0, label: 'początkujący', co: 7, t100: 0.2, dartsLeg: 60, bobs: -225 },
+  { avg: 30, label: 'rekreacyjny', co: 12, t100: 0.5, dartsLeg: 43, bobs: -110 },
+  { avg: 40, label: 'amator', co: 16, t100: 0.8, dartsLeg: 34, bobs: -20 },
+  { avg: 50, label: 'solidny amator', co: 21, t100: 1.3, dartsLeg: 28, bobs: 85 },
+  { avg: 60, label: 'mocny amator', co: 26, t100: 1.7, dartsLeg: 24, bobs: 185 },
+  { avg: 70, label: 'zaawansowany', co: 31, t100: 2.1, dartsLeg: 21, bobs: 280 },
+  { avg: 80, label: 'bardzo mocny', co: 36, t100: 2.5, dartsLeg: 19, bobs: 370 },
+];
+
+// Drogi zamknięcia (double-out). Dla 101–110 drogi przez single zamiast bulla – pewniejsze dla amatora.
+const COACH_CHECKOUTS = {
+  41: 'S9 D16', 42: 'S10 D16', 43: 'S3 D20', 44: 'S4 D20', 45: 'S13 D16',
+  46: 'S6 D20', 47: 'S15 D16', 48: 'S16 D16', 49: 'S17 D16', 50: 'S18 D16',
+  51: 'S19 D16', 52: 'S20 D16', 53: 'S13 D20', 54: 'S14 D20', 55: 'S15 D20',
+  56: 'S16 D20', 57: 'S17 D20', 58: 'S18 D20', 59: 'S19 D20', 60: 'S20 D20',
+  61: 'T15 D8', 62: 'T10 D16', 63: 'T13 D12', 64: 'T16 D8', 65: 'T19 D4',
+  66: 'T10 D18', 67: 'T17 D8', 68: 'T20 D4', 69: 'T19 D6', 70: 'T18 D8',
+  71: 'T13 D16', 72: 'T16 D12', 73: 'T19 D8', 74: 'T14 D16', 75: 'T17 D12',
+  76: 'T20 D8', 77: 'T19 D10', 78: 'T18 D12', 79: 'T19 D11', 80: 'T20 D10',
+  81: 'T19 D12', 82: 'T14 D20', 83: 'T17 D16', 84: 'T20 D12', 85: 'T15 D20',
+  86: 'T18 D16', 87: 'T17 D18', 88: 'T20 D14', 89: 'T19 D16', 90: 'T20 D15',
+  91: 'T17 D20', 92: 'T20 D16', 93: 'T19 D18', 94: 'T18 D20', 95: 'T19 D19',
+  96: 'T20 D18', 97: 'T19 D20', 98: 'T20 D19', 99: 'T19 S10 D16', 100: 'T20 D20',
+  101: 'T20 S9 D16', 102: 'T20 S10 D16', 103: 'T20 S3 D20', 104: 'T20 S12 D16', 105: 'T20 S13 D16',
+  106: 'T20 S14 D16', 107: 'T19 S18 D16', 108: 'T20 S16 D16', 109: 'T20 S17 D16', 110: 'T20 S18 D16',
+  111: 'T20 S19 D16', 112: 'T20 S12 D20', 113: 'T20 S13 D20', 114: 'T20 S14 D20', 115: 'T20 S15 D20',
+  116: 'T20 S16 D20', 117: 'T20 S17 D20', 118: 'T20 S18 D20', 119: 'T19 T10 D16', 120: 'T20 S20 D20',
+  121: 'T17 T10 D20', 122: 'T20 T10 D16', 123: 'T19 T16 D9', 124: 'T20 T16 D8', 125: 'T20 T19 D4',
+  126: 'T19 T19 D6', 127: 'T20 T17 D8', 128: 'T18 T14 D16', 129: 'T19 T16 D12', 130: 'T20 T20 D5',
+  131: 'T20 T13 D16', 132: 'T20 T16 D12', 133: 'T20 T19 D8', 134: 'T20 T14 D16', 135: 'T20 T17 D12',
+  136: 'T20 T20 D8', 137: 'T20 T19 D10', 138: 'T20 T18 D12', 139: 'T20 T13 D20', 140: 'T20 T20 D10',
+  141: 'T20 T19 D12', 142: 'T20 T14 D20', 143: 'T20 T17 D16', 144: 'T20 T20 D12', 145: 'T20 T15 D20',
+  146: 'T20 T18 D16', 147: 'T20 T17 D18', 148: 'T20 T16 D20', 149: 'T20 T19 D16', 150: 'T20 T18 D18',
+  151: 'T20 T17 D20', 152: 'T20 T20 D16', 153: 'T20 T19 D18', 154: 'T20 T18 D20', 155: 'T20 T19 D19',
+  156: 'T20 T20 D18', 157: 'T20 T19 D20', 158: 'T20 T20 D19', 160: 'T20 T20 D20', 161: 'T20 T17 DB',
+  164: 'T20 T18 DB', 167: 'T20 T19 DB', 170: 'T20 T20 DB',
+};
+
+const COACH_OPENERS = [
+  'Dzień dobry przy tarczy. Najpierw rozgrzewka, potem ambicje.',
+  'Dziś jeden cel na trening. Jeden, nie pięć.',
+  'Tarcza nie ucieknie, ale forma bez treningu – owszem.',
+  'Krótko i konkretnie: 20 minut z celem bije godzinę bez planu.',
+  'Twoje liczby już wiedzą, co dziś trenujemy. Zobacz niżej.',
+  'Double same się nie trafią. Ale mogą zacząć częściej.',
+  'Dobra sesja to ta, po której masz jedną liczbę do porównania.',
+  'Mistrzowie też pudłują. Po prostu wracają do rutyny szybciej.',
+  'Dziś mniej rzucania na pamięć, więcej rzucania z celem.',
+  'Każda lotka to nowa szansa. Nawet po turze za 3 punkty.',
+  'Rutyna nie jest nudna. Nudne jest wieczne zaczynanie od zera.',
+  'Plan na dziś: trenujesz to, czego nie lubisz. Wiem, wiem.',
+  'Zmierz, rzuć, zapisz. Tyle wystarczy, żeby iść do przodu.',
+  'Średnia rośnie po cichu – między sesjami, nie w ich trakcie.',
+  'Bot nie ma złych dni. Ty możesz mieć dobre.',
+  'Lepiej 3 razy po 20 minut niż raz do północy.',
+  'Spokojna ręka, spokojna głowa. Reszta to powtórzenia.',
+  'Dziś sprawdzamy, ile z wczorajszej pracy zostało w ręce.',
+  'Jeśli D1 Cię prześladuje – nie jesteś sam.',
+  'Cel na dziś: mniej złych tur, nie więcej maksów.',
+  'Trening to nie mecz. Możesz się mylić, byle świadomie.',
+  'Każdy checkout zaczyna się od dobrej ustawki.',
+  'Lotki gotowe? To zaczynamy od tego, co boli najbardziej.',
+  'Postęp w darcie jest powolny, ale się sumuje. Jak średnia.',
+  'Nie musisz grać idealnie. Wystarczy trochę lepiej niż tydzień temu. 🎯',
+];
+
+// ===== src/modules/coach.js =====
+// ---------------------------------------------------------------------------
+// modules/coach.js – „Trener”: codzienna analiza historii gry i plan treningu (bez serwera, bez AI)
+//
+// Liczy wyłącznie lokalnie: dane innych modułów z cache (X01, Bob's 27, Random Checkout),
+// indeks meczów (aktywność, sesje, formaty) i – dla celności – lotki ostatnich meczów X01 z magazynu.
+// Zero zapytań do API. Włączany kliknięciem (opcja modułu „on”); liczy dopiero, gdy zakładka jest otwarta.
+//
+// Żeby nie było monotonnie:
+//   • ziarno dnia (data + konto) wybiera warianty tekstów, ćwiczenia, poradę i hasło – w ciągu dnia stałe,
+//     następnego dnia inne;
+//   • historia ostatnich dni (meta 'coach' w IndexedDB konta) – porada nie wraca przez ~30 dni,
+//     ćwiczenie przez ~6 dni, a „cel dnia” wczorajszy dostaje mniejszą wagę (rotacja między najważniejszymi);
+//   • „Od ostatniej wizyty” porównuje liczby z poprzednim dniem, w którym otwarto trenera.
+// Wiedza (ćwiczenia, porady, normy, drogi zamknięć) jest w coach-kb.js.
+// ---------------------------------------------------------------------------
+
+registerModule({
+  id: 'coach',
+  name: 'Trener',
+  group: 'coach',
+  raw: true,
+  index: true, // lekki indeks wszystkich meczów; reszta danych z cache modułów
+  variants: null,
+
+  async render(index, ctx) {
+    if (ctx.opt('on', '0') !== '1') return coachIntro();
+    const acct = await currentAccount();
+    const A = await coachAnalyze(acct, index);
+    if (accountId !== acct) return '';
+    const view = await coachPlanDay(acct, A);
+    if (accountId !== acct) return '';
+    coachLast = { A, view };
+    return coachHtml(A, view, ctx.wide);
+  },
+
+  async onAction(name, el, ctx) {
+    if (name !== 'report' || !coachLast) return;
+    const text = coachReport(coachLast.A, coachLast.view);
+    try { await navigator.clipboard.writeText(text); ctx.setStatus('Skopiowano raport – wklej go do rozmowy z AI.', COLORS.good); } catch (e) {
+      const box = el.closest('section, details') || el.parentNode;
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.readOnly = true; ta.style.cssText = 'width:100%;height:160px;margin-top:8px;background:#0b1220;color:#e5e7eb;border:1px solid #334766;border-radius:8px;font:11px monospace';
+      box.appendChild(ta); ta.select();
+      ctx.setStatus('Schowek niedostępny – zaznaczyłem raport, skopiuj go Ctrl+C.');
+    }
+  },
+});
+
+let coachLast = null; // ostatnia analiza (do raportu dla AI)
+
+/** Reset trenera (Ustawienia): znowu ekran włączenia, historia porad i ćwiczeń od zera. Bez API. */
+async function coachReset(acct) {
+  setModuleOpt('coach', 'on', '0');
+  coachLast = null;
+  await rawTx(await rawDb(acct), ['meta'], 'readwrite', (tx) => tx.objectStore('meta').delete('coach'));
+}
+
+function coachIntro() {
+  // ilustracja: tarcza z lotkami w T20 i D20, wokół „notatki trenera”
+  const hero = '<svg class="ads-i ads-hero" width="150" height="112" viewBox="0 0 150 112" fill="none" aria-hidden="true">' +
+    '<circle cx="75" cy="58" r="52" fill="#1d3a6e" opacity=".35"/>' + coachArtBoard(75, 58, 38) +
+    coachArtDart(75, 34.5, -38, 1.2) + coachArtDart(77, 58, -12, 1.2) +
+    '<g transform="translate(8 18) rotate(-8)"><rect width="34" height="24" rx="5" fill="#0b1220" stroke="#334766"/><path d="M6 8h22M6 13h16M6 18h19" stroke="#60a5fa" stroke-width="2" stroke-linecap="round"/></g>' +
+    '<g transform="translate(110 70) rotate(7)"><rect width="34" height="26" rx="5" fill="#0b1220" stroke="#334766"/><path d="M6 19l6-6 5 4 10-9" stroke="#22c55e" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></g>' +
+    '<path d="M122 22l2 5 5 2-5 2-2 5-2-5-5-2 5-2Z" fill="#facc15"/><path d="M20 84l1.5 3.5 3.5 1.5-3.5 1.5-1.5 3.5-1.5-3.5-3.5-1.5 3.5-1.5Z" fill="#93c5fd"/></svg>';
+  const ic = (d, col) => '<span class="ads-feati" style="color:' + col + '"><svg class="ads-i" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">' + d + '</svg></span>';
+  const feat = (i, t, d) => '<div class="ads-feat">' + i + '<div><b>' + t + '</b><small>' + d + '</small></div></div>';
+  return '<div class="ads-span" style="margin:10px 0;padding-top:8px;border-top:1px solid #333"><div class="ads-intro">' + hero +
+    '<div class="ads-intro-t">Twój osobisty trener</div>' +
+    '<div class="ads-intro-s">Codziennie przegląda Twoje mecze i mówi, nad czym dziś popracować – konkretnie, z liczbami.</div>' +
+    '<div class="ads-feats">' +
+      feat(ic('<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r=".8" fill="currentColor"/>', '#f87171'), 'Cel na dziś', 'najważniejsza rzecz do poprawy') +
+      feat(ic('<path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/>', '#60a5fa'), 'Plan treningu', 'ćwiczenia pod Twoje słabe pola') +
+      feat(ic('<path d="M4 19V9M10 19V5M16 19v-7M21 19H3"/>', '#22c55e'), 'Postępy', 'co się zmieniło od ostatniej wizyty') +
+      feat(ic('<path d="M12 3a6 6 0 0 0-3.5 10.9V17h7v-3.1A6 6 0 0 0 12 3ZM9.5 20.5h5"/>', '#facc15'), 'Wiedza dnia', 'porada i droga zamknięcia') +
+    '</div>' +
+    '<button class="ads-btn primary ads-intro-b" data-ads-set="on" data-ads-val="1">Włącz trenera</button>' +
+    '<div class="ads-intro-n"><svg class="ads-i" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>' +
+    'Liczy w tej przeglądarce z już pobranych meczów – bez dodatkowych zapytań i bez wysyłania danych. Wnioski są orientacyjne.</div>' +
+    '</div></div>';
+}
+
+// ---------- narzędzia ----------
+
+const coachDay = (d) => { const x = d ? new Date(d) : new Date(); return x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0') + '-' + String(x.getDate()).padStart(2, '0'); };
+const coachDaysAgo = (iso, now) => Math.floor((coachDayStart(now) - coachDayStart(new Date(iso))) / 86400000);
+const coachDayStart = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x.getTime(); };
+
+/** Liczba z tekstu (FNV-1a) – ziarno losowania. */
+function coachHash(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+
+/** Deterministyczny generator (mulberry32) dla danego tekstu-ziarna. */
+function coachRng(seed) {
+  let a = coachHash(seed);
+  return () => { a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+const coachPick = (rnd, arr) => arr[Math.floor(rnd() * arr.length)];
+
+/** Wybór ważony: items = [{ w, ... }]. */
+function coachWeighted(rnd, items) {
+  const tot = items.reduce((a, x) => a + Math.max(0, x.w), 0);
+  if (!tot) return items[0] || null;
+  let r = rnd() * tot;
+  for (const x of items) { r -= Math.max(0, x.w); if (r <= 0) return x; }
+  return items[items.length - 1];
+}
+
+/** Normy dla średniej (interpolacja liniowa między wpisami COACH_BENCH). */
+function coachBench(avg) {
+  const B = COACH_BENCH;
+  if (avg == null) return null;
+  if (avg <= B[0].avg) return B[0];
+  for (let i = 1; i < B.length; i++) {
+    if (avg < B[i].avg) {
+      const a = B[i - 1], b = B[i], u = (avg - a.avg) / (b.avg - a.avg), o = { avg, label: a.label };
+      for (const k of ['co', 't100', 'dartsLeg', 'bobs']) o[k] = a[k] + (b[k] - a[k]) * u;
+      return o;
+    }
+  }
+  return B[B.length - 1];
+}
+
+const coachF = (v, n) => (v == null ? '–' : fx(v, n == null ? 1 : n).replace('.', ','));
+const coachPct = (v) => (v == null ? '–' : Math.round(v) + '%');
+const coachDartName = (k) => (k === 'DB' || k === 'D25' ? 'Bull' : k);
+
+// ---------- analiza ----------
+
+/** Zbiera liczby z cache modułów, indeksu i (celność) z ostatnich meczów X01. Nie wysyła zapytań. */
+async function coachAnalyze(acct, index) {
+  const now = new Date();
+  const cache = await loadCache(acct);
+  const mm = (id) => { const m = modules.find((x) => x.id === id); return m ? moduleMatches(cache, m) : []; };
+  const A = { now, acct, day: coachDay(now), n: { idx: index.length } };
+
+  // --- aktywność i sesje (wszystkie warianty) ---
+  const idx = index.filter((m) => m.finishedAt).sort((a, b) => new Date(a.finishedAt) - new Date(b.finishedAt));
+  const gap = getSetting('sessionGapMin') * 60000;
+  const sess = [];
+  for (const m of idx) {
+    const t = new Date(m.finishedAt).getTime(), c = m.createdAt ? new Date(m.createdAt).getTime() : t;
+    const cur = sess[sess.length - 1];
+    if (!cur || c - cur.end > gap) sess.push({ start: c, end: t, matches: 1, darts: m.darts || 0, v: { [m.variant]: m.darts || 0 } });
+    else { cur.end = Math.max(cur.end, t); cur.matches++; cur.darts += m.darts || 0; cur.v[m.variant] = (cur.v[m.variant] || 0) + (m.darts || 0); }
+  }
+  const days = new Set(idx.map((m) => coachDay(m.finishedAt)));
+  const last = idx[idx.length - 1];
+  A.act = {
+    lastAt: last ? last.finishedAt : null,
+    idle: last ? coachDaysAgo(last.finishedAt, now) : null,
+    days7: [...days].filter((d) => coachDaysAgo(d + 'T12:00:00', now) < 7).length,
+    days28: [...days].filter((d) => coachDaysAgo(d + 'T12:00:00', now) < 28).length,
+    streak: 0, sessions: sess,
+  };
+  for (let i = days.has(coachDay(now)) ? 0 : 1; ; i++) { const d = new Date(now); d.setDate(d.getDate() - i); if (!days.has(coachDay(d))) break; A.act.streak++; }
+  const s28 = sess.filter((s) => now - s.end < 28 * 86400000);
+  const mins = s28.map((s) => (s.end - s.start) / 60000).filter((x) => x > 0).sort((a, b) => a - b);
+  A.act.sessMin = mins.length ? mins[Math.floor(mins.length / 2)] : null;
+  A.act.sess28 = s28.length;
+  const mix = {};
+  for (const s of s28) for (const v of Object.keys(s.v)) mix[v] = (mix[v] || 0) + s.v[v];
+  A.act.mix = mix;
+  A.act.mixTot = Object.values(mix).reduce((a, b) => a + b, 0);
+
+  // --- X01 (najczęstsza grupa ustawień w ostatnich 60 dniach) ---
+  const xs = x01Flat(mm('x01sessions'));
+  const xc = x01Flat(mm('x01checkout'));
+  const xp = x01Flat(mm('x01profile'));
+  const keyCount = {};
+  for (const l of xs) if (now - new Date(l.at) < 60 * 86400000 || xs.length < 30) keyCount[l.key] = (keyCount[l.key] || 0) + 1;
+  const key = Object.keys(keyCount).sort((a, b) => keyCount[b] - keyCount[a])[0] || null;
+  const inKey = (list) => list.filter((l) => l.key === key);
+  const X = inKey(xs);
+  A.n.x01 = X.length;
+  if (X.length) {
+    const recentFrom = now - 14 * 86400000;
+    let recent = X.filter((l) => new Date(l.at) >= recentFrom);
+    if (recent.length < 15) recent = X.slice(-30);
+    const r0 = new Date(recent[0].at).getTime();
+    let base = X.filter((l) => new Date(l.at) < r0 && r0 - new Date(l.at) < 60 * 86400000);
+    if (base.length < 15) base = X.filter((l) => new Date(l.at) < r0).slice(-60);
+    const rest = (ls) => { const r = ls.filter((l) => l.darts > l.f9d); const d = r.reduce((a, l) => a + l.darts - l.f9d, 0); return d ? (r.reduce((a, l) => a + l.pts - l.f9, 0) / d) * 3 : null; };
+    const legAvg = recent.filter((l) => l.darts >= 9).map((l) => (l.pts / l.darts) * 3);
+    const m = mean(legAvg);
+    const sd = legAvg.length > 5 ? Math.sqrt(mean(legAvg.map((v) => (v - m) * (v - m)))) : null;
+    A.x01 = {
+      key, recent, base,
+      avg: x01Avg(recent), avgBase: base.length >= 15 ? x01Avg(base) : null, avgAll: x01Avg(X),
+      f9: x01F9(recent), rest: rest(recent),
+      co: x01Co(recent), coAtt: recent.reduce((a, l) => a + (l.co || 0), 0), coBase: base.length >= 15 ? x01Co(base) : null,
+      win: recent.filter((l) => l.won).length / recent.length,
+      cv: sd != null && m ? sd / m : null,
+      wonDarts: mean(recent.filter((l) => l.won).map((l) => l.darts)),
+    };
+    // 100+ na leg (moduł profilu)
+    const P = inKey(xp).filter((l) => l.t100 != null);
+    const pr = P.filter((l) => new Date(l.at) >= r0);
+    A.x01.t100 = pr.length >= 10 ? pr.reduce((a, l) => a + l.t100, 0) / pr.length : null;
+    A.x01.t180 = pr.length >= 10 ? pr.reduce((a, l) => a + (l.t180 || 0), 0) : null;
+
+    // sesje X01: zmęczenie (1. połowa vs 2. połowa) i rozgrzewka (2 pierwsze legi vs reszta)
+    const xsess = x01Sessions(X).filter((s) => now - new Date(s.at) < 90 * 86400000).slice(-20);
+    const fat = [], warm = [], sizes = [];
+    for (const s of xsess) {
+      const L = s.legs.filter((l) => l.darts >= 9);
+      sizes.push(s.legs.length);
+      if (L.length >= 6) { const h = Math.floor(L.length / 2); fat.push(x01Avg(L.slice(0, h)) - x01Avg(L.slice(h))); }
+      if (L.length >= 5) warm.push(x01Avg(L.slice(2)) - x01Avg(L.slice(0, 2)));
+    }
+    A.x01.fatigue = fat.length >= 3 ? { d: mean(fat), n: fat.length, med: sizes.slice().sort((a, b) => a - b)[Math.floor(sizes.length / 2)] } : null;
+    A.x01.warm = warm.length >= 3 ? { d: mean(warm), n: warm.length } : null;
+    // tygodnie (ostatnie 16): średnia i checkout – wykres postępów na pełnym ekranie
+    const wk = {};
+    for (const l of X) {
+      const d = new Date(l.at), mon = new Date(d); mon.setHours(0, 0, 0, 0); mon.setDate(mon.getDate() - ((mon.getDay() + 6) % 7));
+      if (now - mon > 16 * 7 * 86400000) continue;
+      (wk[mon.getTime()] = wk[mon.getTime()] || []).push(l);
+    }
+    A.x01.weeks = Object.keys(wk).map(Number).sort((a, b) => a - b).map((t) => ({ at: new Date(t).toISOString(), n: wk[t].length, avg: x01Avg(wk[t]), co: x01Co(wk[t]) }));
+    const lastS = x01Sessions(X).pop();
+    A.x01.lastSession = lastS ? { at: lastS.at, n: lastS.legs.length, won: lastS.legs.filter((l) => l.won).length, avg: x01Avg(lastS.legs), co: x01Co(lastS.legs) } : null;
+    const prevS = x01Sessions(X).slice(0, -1);
+    A.x01.bestSession = prevS.length >= 5 ? Math.max(...prevS.map((s) => x01Avg(s.legs) || 0)) : null;
+
+    // boty (moduł rywali): poziom najczęściej grany w ostatnich 60 dniach
+    const bots = {};
+    for (const m of mm('x01bots')) {
+      const d = m.data;
+      if (d.opp !== 'bot' || d.key !== key || now - new Date(m.finishedAt) > 60 * 86400000) continue;
+      const b = bots[d.ppr] || (bots[d.ppr] = { ppr: d.ppr, lw: 0, lt: 0 });
+      b.lw += d.lw; b.lt += d.lt;
+    }
+    const main = Object.values(bots).filter((b) => b.lt >= 10).sort((a, b) => b.lt - a.lt)[0];
+    A.x01.bot = main ? { ppr: main.ppr, rate: main.lw / main.lt, lt: main.lt } : null;
+
+    // finisze i próby na double (X01, ostatnie 90 dni)
+    const C = inKey(xc).filter((l) => now - new Date(l.at) < 90 * 86400000);
+    A.x01.fin = {};
+    A.x01.hiCo = null;
+    for (const l of C) {
+      if (l.fin) A.x01.fin[l.fin] = (A.x01.fin[l.fin] || 0) + 1;
+      if (l.finPts && (!A.x01.hiCo || l.finPts > A.x01.hiCo.v)) A.x01.hiCo = { v: l.finPts, at: l.at };
+    }
+    A.x01.att = {};
+    for (const l of C) for (const k of Object.keys(l.att || {})) { const a = A.x01.att[k] || (A.x01.att[k] = [0, 0]); a[0] += l.att[k][0]; a[1] += l.att[k][1]; }
+    const allHi = inKey(xc).filter((l) => l.finPts).map((l) => l.finPts);
+    A.x01.hiCoEver = allHi.length ? Math.max(...allHi) : null;
+  }
+
+  // --- double łącznie: X01 + Bob's 27 (ostatnie 30 legów) ---
+  const dbl = {};
+  const addD = (k, a, h) => { const x = dbl[k] || (dbl[k] = { a: 0, h: 0, x01: 0 }); x.a += a; x.h += h; };
+  if (A.x01) for (const k of Object.keys(A.x01.att)) { addD(k, A.x01.att[k][0], A.x01.att[k][1]); dbl[k].x01 += A.x01.att[k][0]; }
+  const bd = [];
+  for (const m of mm('bobs27doubles')) for (const l of m.data.legs) bd.push(l);
+  bd.sort((a, b) => new Date(a.at) - new Date(b.at));
+  for (const l of bd.slice(-30)) for (const [n, h, d] of l.r) addD(n === 25 ? 'DB' : 'D' + n, d, h);
+  const dk = Object.keys(dbl).filter((k) => dbl[k].a >= 9);
+  const totA = dk.reduce((a, k) => a + dbl[k].a, 0), totH = dk.reduce((a, k) => a + dbl[k].h, 0);
+  // ranking z „wygładzeniem” do średniej (mało prób nie robi skrajności)
+  const prior = totA ? totH / totA : 0.15;
+  const score = (k) => (dbl[k].h + prior * 10) / (dbl[k].a + 10);
+  A.dbl = { all: dbl, rate: totA ? totH / totA : null, att: totA, rank: dk.slice().sort((a, b) => score(a) - score(b)) };
+  const fins = A.x01 ? Object.keys(A.x01.fin).sort((a, b) => A.x01.fin[b] - A.x01.fin[a]) : [];
+  A.dbl.fav = fins[0] || null;
+  A.dbl.finTot = fins.reduce((a, k) => a + A.x01.fin[k], 0);
+
+  // --- Bob's 27 ---
+  const bl = [];
+  for (const m of mm('bobs27')) for (const l of m.data.legs) if (typeof l.score === 'number') bl.push(l);
+  bl.sort((a, b) => new Date(a.at) - new Date(b.at));
+  if (bl.length) {
+    const sc = bl.map((l) => l.score);
+    A.bobs = { n: bl.length, last10: mean(sc.slice(-10)), prev10: sc.length >= 20 ? mean(sc.slice(-20, -10)) : null, best: Math.max(...sc), lastAt: bl[bl.length - 1].at,
+      bestRecent: bl.filter((l) => coachDaysAgo(l.at, now) < 7).reduce((a, l) => Math.max(a, l.score), -Infinity),
+      bestBefore: bl.filter((l) => coachDaysAgo(l.at, now) >= 7).reduce((a, l) => Math.max(a, l.score), -Infinity) };
+  }
+
+  // --- Random Checkout: przedziały po 20 ---
+  const rl = [];
+  for (const m of mm('randomcheckout')) for (const l of m.data.legs) rl.push(l);
+  rl.sort((a, b) => new Date(a.at) - new Date(b.at));
+  if (rl.length) {
+    const rec = rl.slice(-150), by = {};
+    const bucket = (t) => { const lo = Math.floor((t - 1) / 20) * 20 + 1; return lo + '–' + (lo + 19); };
+    for (const l of rec) { const b = by[bucket(l.t)] || (by[bucket(l.t)] = { n: 0, ok: 0 }); b.n++; if (l.ok) b.ok++; }
+    const ok = rec.filter((l) => l.ok).length;
+    const ks = Object.keys(by).filter((k) => by[k].n >= 8).sort((a, b) => by[a].ok / by[a].n - by[b].ok / by[b].n);
+    A.rc = { n: rl.length, rate: ok / rec.length, by, weak: ks[0] || null };
+  }
+
+  // --- celność T20: lotki z ostatnich meczów X01 (lokalny magazyn, bez API) ---
+  const xIds = idx.filter((m) => m.variant === 'X01' && m.full).slice(-40).map((m) => m.id);
+  const pts = [];
+  if (xIds.length) {
+    await rawEach(acct, xIds, (s) => { for (const d of x01Darts(s, myPlayerIndex(s))) if (d.rem > 170 && d.coords && d.entry === 'detected' && d.coords.y >= 0) pts.push(d); });
+  }
+  if (pts.length >= 80) {
+    const T = boardTargetXY(20, 3);
+    const near = pts.filter((d) => Math.hypot(d.coords.x - T.x, d.coords.y - T.y) * BOARD_MM <= 100);
+    const t20 = pts.filter((d) => d.seg.number === 20 && d.seg.multiplier === 3).length;
+    const side = pts.filter((d) => d.seg.number === 1 || d.seg.number === 5);
+    A.aim = { n: pts.length, dx: (mean(near.map((d) => d.coords.x - T.x)) || 0) * BOARD_MM, dy: (mean(near.map((d) => d.coords.y - T.y)) || 0) * BOARD_MM,
+      t20: t20 / pts.length, s1: side.filter((d) => d.seg.number === 1).length / pts.length, s5: side.filter((d) => d.seg.number === 5).length / pts.length };
+  }
+  A.bench = coachBench(A.x01 ? A.x01.avg : null);
+  return A;
+}
+
+// ---------- wnioski ----------
+// Każdy wniosek: { id, kind: 'problem'|'good'|'info', area, sev (0–1), title, text, facts: [[etykieta, wartość]] }
+// Teksty mają kilka wariantów; wybór zależy od ziarna dnia, więc codziennie brzmią trochę inaczej.
+
+function coachFindings(A, rndFor) {
+  const out = [];
+  const add = (id, kind, area, sev, titles, texts, facts) => {
+    const r = rndFor(id);
+    out.push({ id, kind, area, sev: Math.max(0, Math.min(1, sev)), title: coachPick(r, titles), text: coachPick(r, texts), facts: facts || [] });
+  };
+  const X = A.x01, B = A.bench, act = A.act;
+
+  // przerwa w grze
+  if (act.idle != null && act.idle >= 7) {
+    add('f-comeback', 'problem', 'routine', Math.min(1, 0.5 + act.idle / 30),
+      ['Wracamy po przerwie', 'Dawno nie było treningu', act.idle + ' dni bez lotek'],
+      ['Ostatnia gra była ' + act.idle + ' dni temu. Pierwsza sesja po przerwie: krócej i spokojniej – rytm wróci szybciej niż forma, więc nie oceniaj się po średniej z dzisiaj.',
+        'Po ' + act.idle + ' dniach przerwy ręka potrzebuje kilku sesji, żeby wrócić. Zacznij od 20–30 minut prostych ćwiczeń, bez maratonu.',
+        'Przerwa ' + act.idle + ' dni to nic złego, ale lepiej wracać małymi krokami: krótka sesja dziś, kolejna jutro lub pojutrze.'],
+      [['Ostatnia gra', act.idle + ' dni temu']]);
+  }
+  // częstotliwość
+  if (act.days28 > 0 && act.days28 <= 6 && (act.idle == null || act.idle < 7)) {
+    add('f-freq', 'problem', 'routine', 0.35 + (6 - act.days28) * 0.07,
+      ['Rzadkie treningi', 'Za mało dni z lotkami', 'Częściej, a krócej'],
+      ['W ostatnich 4 tygodniach grałeś w ' + act.days28 + ' dni. Postęp robi głównie regularność: 4 dni po 30 minut dają więcej niż jeden długi wieczór.',
+        act.days28 + ' dni gry w miesiącu to mało, żeby ruch się utrwalił. Spróbuj dorzucić 1–2 krótkie sesje w tygodniu, nawet po 20 minut.',
+        'Ręka „pamięta” rzut tylko wtedy, gdy często go powtarza. ' + act.days28 + ' dni w 4 tygodnie – celuj w co najmniej 3 dni w tygodniu.'],
+      [['Dni gry (28 dni)', act.days28], ['W tym tygodniu', act.days7]]);
+  } else if (act.days28 >= 14) {
+    add('f-freq-good', 'good', 'routine', 0.3 + Math.min(0.3, (act.days28 - 14) / 40),
+      ['Świetna regularność', 'Grasz regularnie', 'Systematyczność na plus'],
+      [act.days28 + ' dni gry w ostatnich 4 tygodniach – to najlepszy fundament postępu.', 'Regularność jest – ' + act.days28 + ' dni w miesiącu. Teraz ważne, żeby treningi były celowane, nie tylko „pogrywanie”.'],
+      [['Dni gry (28 dni)', act.days28]]);
+  }
+  if (act.streak >= 4) {
+    add('f-streak', 'good', 'routine', 0.25 + Math.min(0.3, act.streak / 30),
+      ['Seria ' + act.streak + ' dni', act.streak + ' dni z rzędu!'],
+      ['Grasz ' + act.streak + ' dni z rzędu. Pilnuj tylko, żeby jeden dzień w tygodniu był lżejszy – regeneracja też buduje formę.', 'Seria ' + act.streak + ' dni z rzędu. Dobra robota – krótka sesja też podtrzymuje serię.'],
+      [['Seria', act.streak + ' dni']]);
+  }
+  // długość sesji
+  if (act.sessMin != null && act.sess28 >= 3 && act.sessMin > 100) {
+    add('f-long', 'problem', 'routine', Math.min(0.8, 0.3 + (act.sessMin - 100) / 150),
+      ['Bardzo długie sesje', 'Sesje mogłyby być krótsze', 'Maraton zamiast treningu'],
+      ['Typowa sesja trwa u Ciebie ok. ' + Math.round(act.sessMin) + ' min. Koncentracja zwykle siada po 45–60 minutach – lepiej dwie krótsze sesje niż jedna bardzo długa.',
+        'Mediana sesji to ' + Math.round(act.sessMin) + ' min. Po godzinie łatwo utrwalać zmęczony, gorszy ruch. Spróbuj podzielić trening albo zrobić 5 minut przerwy co 30–40 minut.'],
+      [['Typowa sesja', Math.round(act.sessMin) + ' min']]);
+  }
+  // formaty
+  if (act.mixTot >= 600) {
+    const share = (v) => (act.mix[v] || 0) / act.mixTot;
+    const x01s = share('X01'), train = share("Bob's 27") + share('Random Checkout') + share('ATC') + share('Shanghai') + share('Count Up') + share('Segment Training');
+    if (x01s >= 0.85 && train < 0.1) {
+      add('f-mix-x01', 'problem', 'variety', 0.45,
+        ['Prawie tylko mecze X01', 'Mało treningu celowanego', 'Same mecze to nie trening'],
+        ['W ostatnich 4 tygodniach ' + coachPct(x01s * 100) + ' lotek to X01. Mecz sprawdza formę, ale słabe punkty poprawia trening celowany – np. Bob\'s 27 na double i Random Checkout na kończenie.',
+          coachPct(x01s * 100) + ' rzutów to mecze X01. Dorzuć 10–15 minut ćwiczeń na początek każdej sesji – to zwykle szybciej podnosi średnią niż kolejne legi.'],
+        [['X01', coachPct(x01s * 100)], ['Trening', coachPct(train * 100)]]);
+    } else if (x01s < 0.15 && train > 0.7) {
+      add('f-mix-train', 'problem', 'variety', 0.35,
+        ['Dużo ćwiczeń, mało meczów', 'Sprawdź formę w meczu'],
+        ['Większość lotek to ćwiczenia (' + coachPct(train * 100) + '). Wpleć mecze X01 z botem – dopiero pod presją wyniku widać, co z treningu naprawdę działa.',
+          'Trening celowany jest, ale meczów prawie brak (' + coachPct(x01s * 100) + ' X01). 3–5 legów z botem na koniec sesji uczy kończenia „na serio”.'],
+        [['X01', coachPct(x01s * 100)], ['Trening', coachPct(train * 100)]]);
+    }
+  }
+
+  if (X && X.recent.length >= 10) {
+    // trend średniej
+    if (X.avgBase != null) {
+      const d = X.avg - X.avgBase;
+      if (d <= -1.5) add('f-trend-down', 'problem', 'consistency', Math.min(0.9, 0.3 + -d / 8),
+        ['Średnia ostatnio spadła', 'Forma lekko w dół', 'Gorszy okres'],
+        ['Ostatnie legi: średnia ' + coachF(X.avg) + ', wcześniej ' + coachF(X.avgBase) + '. Takie dołki są normalne – często pomagają krótsze, bardziej skupione sesje i powrót do prostych ćwiczeń na T20.',
+          'Średnia ' + coachF(X.avg) + ' wobec ' + coachF(X.avgBase) + ' wcześniej. Zanim zmienisz coś w rzucie, sprawdź zmęczenie i długość sesji – to najczęstsza przyczyna spadków.'],
+        [['Teraz', coachF(X.avg)], ['Wcześniej', coachF(X.avgBase)]]);
+      else if (d >= 1.5) add('f-trend-up', 'good', 'scoring', Math.min(0.8, 0.3 + d / 8),
+        ['Średnia rośnie', 'Idzie w górę!', 'Forma rośnie'],
+        ['Średnia ' + coachF(X.avg) + ' – o ' + coachF(d) + ' więcej niż wcześniej (' + coachF(X.avgBase) + '). Trzymaj obecny rytm treningów.',
+          'Ostatnie legi: ' + coachF(X.avg) + ' (wcześniej ' + coachF(X.avgBase) + '). Widać, że trening działa – teraz utrwalaj, nie zmieniaj wszystkiego naraz.'],
+        [['Teraz', coachF(X.avg)], ['Wcześniej', coachF(X.avgBase)]]);
+    }
+    // checkout vs norma
+    if (X.co != null && X.coAtt >= 25 && B) {
+      const ratio = X.co / B.co;
+      if (ratio < 0.85) add('f-co-low', 'problem', 'doubles', Math.min(1, 0.45 + (0.85 - ratio)),
+        ['Checkout poniżej Twojego poziomu', 'Tracisz legi na doublach', 'Kończenie hamuje wyniki'],
+        ['Checkout ' + coachPct(X.co) + ' przy średniej ' + coachF(X.avg) + '. Gracze z taką średnią kończą zwykle ok. ' + coachPct(B.co) + '. Tu jest najszybszy zysk: każdy trafiony double wcześniej to wygrany leg.',
+          'Punktujesz na ' + coachF(X.avg) + ', ale double wchodzą w ' + coachPct(X.co) + ' (orientacyjnie typowo ' + coachPct(B.co) + '). Więcej czasu na double = więcej wygranych legów bez zmiany średniej.',
+          'Średnia mówi „' + B.label + '”, checkout ' + coachPct(X.co) + ' mówi, że legi uciekają na końcu. Na najbliższe dni priorytet: double.'],
+        [['Checkout', coachPct(X.co)], ['Typowo', '~' + coachPct(B.co)], ['Lotki w double', X.coAtt]]);
+      else if (ratio > 1.15) add('f-co-good', 'good', 'doubles', 0.3 + Math.min(0.4, ratio - 1.15),
+        ['Mocny checkout', 'Double to Twoja broń'],
+        ['Checkout ' + coachPct(X.co) + ' – powyżej typowego dla średniej ' + coachF(X.avg) + ' (~' + coachPct(B.co) + '). Teraz zyskasz najwięcej na punktowaniu.',
+          'Kończysz lepiej niż większość graczy z Twoją średnią (' + coachPct(X.co) + ' vs ~' + coachPct(B.co) + '). Warto przesunąć akcent treningu na T20 i 100+.'],
+        [['Checkout', coachPct(X.co)], ['Typowo', '~' + coachPct(B.co)]]);
+    }
+    // punktowanie: 100+ na leg
+    if (X.t100 != null && B) {
+      const ratio = X.t100 / Math.max(0.05, B.t100);
+      if (ratio < 0.8 && B.t100 >= 0.3) add('f-t100-low', 'problem', 'scoring', Math.min(0.8, 0.35 + (0.8 - ratio)),
+        ['Mało wysokich tur', 'Brakuje 100+', 'Punktowanie do podciągnięcia'],
+        ['Masz ' + coachF(X.t100, 2) + ' tur 100+ na leg, przy średniej ' + coachF(X.avg) + ' typowo ok. ' + coachF(B.t100, 2) + '. Wysokie tury skracają legi bardziej niż cokolwiek innego.',
+          coachF(X.t100, 2) + ' tur 100+ na leg to mniej niż zwykle przy Twojej średniej. Ćwicz serie na T20 z liczeniem punktów – grupowanie lotek przyjdzie z powtórzeń.'],
+        [['100+ na leg', coachF(X.t100, 2)], ['Typowo', '~' + coachF(B.t100, 2)]]);
+    }
+    // first 9 vs reszta lega
+    if (X.f9 != null && X.rest != null) {
+      const gap = X.f9 - X.rest, lim = Math.max(15, X.f9 * 0.35);
+      if (gap > lim) add('f-f9gap', 'problem', 'checkout', Math.min(0.8, 0.3 + (gap - lim) / 20),
+        ['Leg „siada” po początku', 'Słabszy środek i koniec lega', 'Dobry start, gorszy finisz'],
+        ['First 9: ' + coachF(X.f9) + ', potem tylko ' + coachF(X.rest) + '. Dużo lotek ucieka między 170 a doublem – ćwicz ustawianie (zostawianie 32, 40, 36) zamiast rzucania „na T20 do końca”.',
+          'Początek lega mocny (' + coachF(X.f9) + '), reszta ' + coachF(X.rest) + '. Zwykle to sygnał, że brakuje planu na zejście: znaj drogi 41–100 i zostawiaj sobie parzyste double.'],
+        [['First 9', coachF(X.f9)], ['Po 9 lotkach', coachF(X.rest)]]);
+    }
+    // zmęczenie w sesji
+    if (X.fatigue && X.fatigue.d >= 2.5) {
+      const keep = Math.max(4, Math.round(X.fatigue.med / 2) + 1);
+      add('f-fatigue', 'problem', 'stamina', Math.min(0.85, 0.3 + X.fatigue.d / 10),
+        ['Forma spada w trakcie sesji', 'Zmęczenie pod koniec', 'Druga połowa sesji słabsza'],
+        ['W dłuższych sesjach druga połowa legów jest średnio o ' + coachF(X.fatigue.d) + ' pkt słabsza niż pierwsza. Spróbuj kończyć po ok. ' + keep + ' legach albo zrób przerwę w połowie.',
+          'Średnio tracisz ' + coachF(X.fatigue.d) + ' pkt średniej w drugiej połowie sesji. Lepiej skończyć, póki rzut jest dobry – zmęczony ruch też się utrwala.'],
+        [['Spadek', '−' + coachF(X.fatigue.d)], ['Sesji', X.fatigue.n]]);
+    }
+    // rozgrzewka
+    if (X.warm && X.warm.d >= 4) {
+      add('f-warmup', 'problem', 'warmup', Math.min(0.75, 0.25 + X.warm.d / 15),
+        ['Zimny start', 'Pierwsze legi słabsze', 'Potrzebujesz rozgrzewki'],
+        ['Dwa pierwsze legi sesji są średnio o ' + coachF(X.warm.d) + ' pkt słabsze niż kolejne. 5–10 minut rozgrzewki przed meczem zwykle to wyrównuje.',
+          'Rozkręcasz się dopiero po 2 legach (−' + coachF(X.warm.d) + ' na starcie). Zrób krótką, stałą rozgrzewkę – za każdym razem tę samą.'],
+        [['Start sesji', '−' + coachF(X.warm.d)]]);
+    }
+    // równość
+    if (X.cv != null && X.cv > 0.3) {
+      add('f-consistency', 'problem', 'consistency', Math.min(0.6, 0.2 + (X.cv - 0.3) * 2),
+        ['Duże wahania między legami', 'Nierówne legi'],
+        ['Legi bardzo się różnią (rozrzut ok. ' + coachPct(X.cv * 100) + ' średniej). Pomaga stała rutyna przed każdą turą: ta sama postawa, oddech, rytm.',
+          'Raz świetny leg, raz bardzo słaby – rozrzut ok. ' + coachPct(X.cv * 100) + '. Zwolnij i trzymaj ten sam rytm rzutu, zamiast „gonić” po złej turze.'],
+        [['Rozrzut', coachPct(X.cv * 100)]]);
+    }
+    // rekordy
+    if (X.lastSession && X.bestSession != null && X.lastSession.avg > X.bestSession && coachDaysAgo(X.lastSession.at, A.now) < 7) {
+      add('f-rec-session', 'good', 'scoring', 0.8,
+        ['Rekordowa sesja!', 'Nowy rekord sesji'],
+        ['Ostatnia sesja ' + coachF(X.lastSession.avg) + ' to Twoja najlepsza średnia sesji. Zapamiętaj, co wtedy działało (pora dnia, rozgrzewka, długość).',
+          'Rekord: ' + coachF(X.lastSession.avg) + ' w ostatniej sesji. Świetnie – teraz chodzi o to, żeby takie sesje się powtarzały.'],
+        [['Sesja', coachF(X.lastSession.avg)]]);
+    }
+  }
+  // najsłabszy double
+  if (A.dbl.rank.length >= 3 && A.dbl.rate != null) {
+    const w = A.dbl.rank[0], d = A.dbl.all[w], r = d.h / d.a;
+    if (r < A.dbl.rate * 0.75 && d.a >= 12) {
+      add('f-weak-double', 'problem', 'doubles', Math.min(0.85, 0.35 + (A.dbl.rate - r) * 2 + Math.min(0.2, d.a / 200)),
+        ['Najsłabszy double: ' + coachDartName(w), coachDartName(w) + ' do poprawy', 'Słaby punkt: ' + coachDartName(w)],
+        [coachDartName(w) + ': ' + coachPct(r * 100) + ' trafień (' + d.h + '/' + d.a + '), przy Twojej średniej na doublach ' + coachPct(A.dbl.rate * 100) + '. Kilka minut celowanego treningu na tym polu szybko się zwraca.',
+          'Na ' + coachDartName(w) + ' trafiasz ' + coachPct(r * 100) + ' (' + d.h + '/' + d.a + ' lotek z X01 i Bob\'s 27). To wyraźnie gorzej niż na innych doublach (' + coachPct(A.dbl.rate * 100) + ').'],
+        [[coachDartName(w), coachPct(r * 100)], ['Średnio double', coachPct(A.dbl.rate * 100)]]);
+    }
+  }
+  // na jakich doublach kończysz (ustawka)
+  if (A.dbl.finTot >= 25) {
+    const good = ['D20', 'D16', 'D8', 'D10', 'D12', 'D18', 'D4'];
+    const share = good.reduce((a, k) => a + (A.x01.fin[k] || 0), 0) / A.dbl.finTot;
+    if (share < 0.5) add('f-leaves', 'problem', 'checkout', 0.45,
+      ['Kończysz na „niewygodnych” doublach', 'Popraw ustawkę'],
+      ['Tylko ' + coachPct(share * 100) + ' legów kończysz na D20, D16, D8, D10, D12, D18 lub D4. Te double po pudle w pojedyncze pole zostawiają kolejny double – warto je sobie celowo zostawiać.',
+        'Często kończysz na doublach, które źle się „dzielą” (np. nieparzyste). Ustawiaj się na D16, D20 lub D8 – pudło w single zostawia wtedy następny double.'],
+      [['Dobre double', coachPct(share * 100)], ['Najczęściej', coachDartName(A.dbl.fav)]]);
+  }
+  // poziom bota
+  if (X && X.bot) {
+    const b = X.bot;
+    if (b.rate >= 0.7) add('f-bot-easy', 'info', 'variety', 0.4, ['Bot ' + b.ppr + ' jest za łatwy', 'Czas na mocniejszego bota'],
+      ['Z botem ' + b.ppr + ' wygrywasz ' + coachPct(b.rate * 100) + ' legów (' + b.lt + ' legów). Podnieś poziom o 5 – trening jest najlepszy, gdy wygrywasz ok. połowę.',
+        coachPct(b.rate * 100) + ' wygranych legów z botem ' + b.ppr + '. Łatwe zwycięstwa nie uczą kończenia pod presją – spróbuj bota ' + (b.ppr + 5) + '.'],
+      [['Bot ' + b.ppr, coachPct(b.rate * 100)]]);
+    else if (b.rate <= 0.3) add('f-bot-hard', 'info', 'mental', 0.4, ['Bot ' + b.ppr + ' jest za mocny', 'Zejdź poziom niżej'],
+      ['Z botem ' + b.ppr + ' wygrywasz ' + coachPct(b.rate * 100) + ' legów. Ciągłe przegrywanie zabiera pewność siebie – bot ' + Math.max(20, b.ppr - 5) + ' da wyrównane mecze.',
+        'Tylko ' + coachPct(b.rate * 100) + ' wygranych z botem ' + b.ppr + '. Graj z takim, z którym wygrywasz 40–60% – wtedy każdy double „coś znaczy”.'],
+      [['Bot ' + b.ppr, coachPct(b.rate * 100)]]);
+  }
+  // Bob's 27
+  if (A.bobs && A.bobs.n >= 5) {
+    if (A.bobs.prev10 != null) {
+      const d = A.bobs.last10 - A.bobs.prev10;
+      if (d >= 10) add('f-bobs-up', 'good', 'bobs', Math.min(0.7, 0.3 + d / 100), ['Bob\'s 27 w górę', 'Double coraz lepsze'],
+        ['Średnia z 10 ostatnich Bob\'s 27: ' + Math.round(A.bobs.last10) + ' (wcześniej ' + Math.round(A.bobs.prev10) + '). Double idą do przodu.', 'Bob\'s 27 rośnie: ' + Math.round(A.bobs.prev10) + ' → ' + Math.round(A.bobs.last10) + '. Tak trzymaj.'],
+        [['Ost. 10', Math.round(A.bobs.last10)], ['Wcześniej', Math.round(A.bobs.prev10)]]);
+      else if (d <= -15) add('f-bobs-down', 'problem', 'bobs', Math.min(0.6, 0.25 + -d / 120), ['Bob\'s 27 słabiej', 'Spadek w Bob\'s 27'],
+        ['Ostatnie 10 Bob\'s 27: średnio ' + Math.round(A.bobs.last10) + ', wcześniej ' + Math.round(A.bobs.prev10) + '. Sprawdź, czy nie grasz go „na szybko” na koniec zmęczonej sesji.', 'Wynik Bob\'s 27 spadł z ' + Math.round(A.bobs.prev10) + ' do ' + Math.round(A.bobs.last10) + '. Graj go na początku sesji, na świeżo.'],
+        [['Ost. 10', Math.round(A.bobs.last10)], ['Wcześniej', Math.round(A.bobs.prev10)]]);
+    }
+    if (A.bobs.bestRecent > A.bobs.bestBefore && A.bobs.bestBefore > -Infinity) add('f-bobs-rec', 'good', 'bobs', 0.75, ['Rekord w Bob\'s 27!'],
+      ['Nowy rekord Bob\'s 27: ' + A.bobs.bestRecent + ' (poprzedni ' + A.bobs.bestBefore + '). Gratulacje!'], [['Rekord', A.bobs.bestRecent]]);
+    if (coachDaysAgo(A.bobs.lastAt, A.now) > 21 && A.dbl.rate != null) add('f-bobs-old', 'info', 'bobs', 0.3, ['Dawno nie było Bob\'s 27'],
+      ['Ostatni Bob\'s 27 był ' + coachDaysAgo(A.bobs.lastAt, A.now) + ' dni temu. To najlepszy test wszystkich doubli naraz – raz w tygodniu wystarczy, żeby widzieć postęp.'], []);
+  } else if (A.n.x01 >= 50 && !A.bobs) {
+    add('f-bobs-none', 'info', 'variety', 0.35, ['Spróbuj Bob\'s 27', 'Mierz double w Bob\'s 27'],
+      ['Nie widzę ani jednego Bob\'s 27. To prosta gra na wszystkie double po kolei – świetny pomiar postępu i trening pod presją wyniku.',
+        'Bob\'s 27 to najprostszy sposób, żeby zmierzyć double. Zagraj raz w tygodniu – trener pokaże wtedy, które pola są najsłabsze.'], []);
+  }
+  // Random Checkout
+  if (A.rc && A.rc.weak) {
+    const w = A.rc.by[A.rc.weak], r = w.ok / w.n;
+    if (r < A.rc.rate - 0.12) add('f-rc-weak', 'problem', 'checkout', Math.min(0.7, 0.3 + (A.rc.rate - r)),
+      ['Najtrudniejsze checkouty: ' + A.rc.weak, 'Słaby przedział ' + A.rc.weak],
+      ['W Random Checkout przedział ' + A.rc.weak + ' wchodzi w ' + coachPct(r * 100) + ' (ogółem ' + coachPct(A.rc.rate * 100) + '). Ustaw sobie ten zakres w grze i powtarzaj drogi zamknięć.',
+        'Checkouty ' + A.rc.weak + ': ' + coachPct(r * 100) + ' udanych wobec ' + coachPct(A.rc.rate * 100) + ' średnio. Znajomość drogi to połowa sukcesu – przećwicz je na sucho i w grze.'],
+      [[A.rc.weak, coachPct(r * 100)], ['Ogółem', coachPct(A.rc.rate * 100)]]);
+  }
+  // celność T20
+  if (A.aim) {
+    const ax = Math.abs(A.aim.dx), ay = Math.abs(A.aim.dy);
+    if (ax >= 6 || ay >= 9) {
+      const dir = [ax >= 6 ? (A.aim.dx > 0 ? 'w prawo' : 'w lewo') : null, ay >= 9 ? (A.aim.dy > 0 ? 'w górę' : 'w dół') : null].filter(Boolean).join(' i ');
+      add('f-aim', 'problem', 'technique', Math.min(0.6, 0.25 + Math.max(ax / 30, ay / 40)),
+        ['Lotki uciekają ' + dir, 'Stałe przesunięcie ' + dir],
+        ['Na T20 lotki lądują średnio ' + coachF(A.aim.dx, 0) + ' mm w poziomie i ' + coachF(A.aim.dy, 0) + ' mm w pionie od środka pola (' + A.aim.n + ' lotek). Stałe przesunięcie to zwykle ustawienie ciała lub łokcia, nie „pech”.',
+          'Mapa rzutów pokazuje przesunięcie ' + dir + ' (' + coachF(Math.hypot(A.aim.dx, A.aim.dy), 0) + ' mm). Sprawdź, czy stopa i łokieć są w jednej linii z T20, zanim zaczniesz poprawiać sam rzut.'],
+        [['Poziomo', coachF(A.aim.dx, 0) + ' mm'], ['Pionowo', coachF(A.aim.dy, 0) + ' mm']]);
+    }
+    if (A.aim.s1 + A.aim.s5 > 0.3 && A.aim.t20 < 0.12) add('f-t19', 'info', 'scoring', 0.3, ['Rozważ T19 przy złym dniu'],
+      ['Ponad ' + coachPct((A.aim.s1 + A.aim.s5) * 100) + ' lotek w okolicy T20 ląduje w 1 lub 5. W dniu, gdy grupowanie nie wychodzi, spróbuj T19 – sąsiedzi (7 i 3) karzą mniej.'], []);
+  }
+  if (!A.n.x01 && !A.bobs && !A.rc) add('f-nodata', 'info', 'routine', 0.5, ['Za mało danych'],
+    ['Trener potrzebuje kilku meczów X01, Bob\'s 27 albo Random Checkout. Zagraj kilka legów i kliknij „Odśwież”.'], []);
+  return out;
+}
+
+// ---------- plan dnia ----------
+
+/** Wybiera cel dnia, ćwiczenia, poradę i hasło; zapisuje wybór w meta 'coach' (rotacja i „od ostatniej wizyty”). */
+async function coachPlanDay(acct, A) {
+  const meta = (await rawGetMeta(acct, 'coach').catch(() => null)) || { k: 'coach', days: {} };
+  const days = meta.days || {};
+  const seed = acct + '|' + A.day;
+  const rndFor = (k) => coachRng(seed + '|' + k);
+  const F = coachFindings(A, rndFor);
+  const recentDays = Object.keys(days).filter((d) => d < A.day).sort().slice(-30);
+  const used = (k, n) => new Set(recentDays.slice(-n).flatMap((d) => [].concat(days[d][k] || [])));
+  const yesterdayFocus = recentDays.length ? days[recentDays[recentDays.length - 1]].focus : null;
+  const today = days[A.day];
+
+  // cel dnia: najważniejsze problemy, z rotacją (wczorajszy cel i dawno pokazywane obszary)
+  const problems = F.filter((f) => f.kind === 'problem').sort((a, b) => b.sev - a.sev);
+  let focus = today && problems.find((f) => f.id === today.focus);
+  if (!focus && problems.length) {
+    const top = problems.filter((f) => f.sev >= problems[0].sev - 0.25).slice(0, 3);
+    const r = rndFor('focus');
+    focus = coachWeighted(r, top.map((f) => ({ f, w: f.sev * (f.id === yesterdayFocus ? 0.45 : 1) * (0.85 + r() * 0.3) }))).f;
+  }
+
+  // placeholdery do ćwiczeń
+  const X = A.x01;
+  const P = {
+    D: A.dbl.rank[0] ? coachDartName(A.dbl.rank[0]) : null,
+    D2: A.dbl.rank[1] ? coachDartName(A.dbl.rank[1]) : null,
+    Dfav: A.dbl.fav ? coachDartName(A.dbl.fav) : null,
+    T: A.aim && A.aim.t20 < 0.12 && A.aim.s1 + A.aim.s5 > 0.3 ? 'T19' : 'T20',
+    avg: X && X.avg ? String(Math.round(X.avg)) : null,
+    bot: X && X.bot ? String(X.bot.rate >= 0.7 ? X.bot.ppr + 5 : X.bot.rate <= 0.3 ? Math.max(20, X.bot.ppr - 5) : X.bot.ppr)
+      : X && X.avg ? String(Math.max(20, Math.min(120, Math.round(X.avg / 5) * 5))) : null,
+    rc: A.rc && A.rc.weak ? A.rc.weak : null,
+  };
+  const fill = (s) => (s == null ? null : String(s).replace(/\{(\w+)\}/g, (m, k) => (P[k] != null ? P[k] : m)));
+  const avg = X && X.avg ? X.avg : 35;
+  const okDrill = (d) => (!d.needs || d.needs.every((k) => P[k] != null)) && (!d.avg || (avg >= d.avg[0] && avg <= d.avg[1]));
+  const usedDr = used('drills', 6);
+  const pickDrill = (areas, key, avoid, maxMin) => {
+    const r = rndFor('drill|' + key);
+    const pool = COACH_DRILLS.filter((d) => okDrill(d) && d.area.some((a) => areas.indexOf(a) >= 0) && !avoid.has(d.id) && (!d.min || d.min <= maxMin + 5));
+    if (!pool.length) return null;
+    const fresh = pool.filter((d) => !usedDr.has(d.id));
+    return coachPick(r, fresh.length ? fresh : pool);
+  };
+
+  // czas: typowa sesja (20–45 min), comeback = krócej
+  const comeback = F.some((f) => f.id === 'f-comeback');
+  const total = comeback ? 20 : Math.max(20, Math.min(45, Math.round((A.act.sessMin || 30) / 5) * 5));
+  const slot = [0.2, 0.45, 0.35].map((u) => Math.max(5, Math.round((total * u) / 5) * 5));
+  // obszar „rutyna” (przerwy, częstotliwość) ćwiczy się po prostu dobrym, krótkim treningiem
+  const drillAreas = (f) => (f.area === 'routine' ? ['scoring', 'doubles', 'technique'] : f.area === 'variety' ? ['bobs', 'checkout', 'doubles'] : [f.area]);
+  let drills;
+  if (today && today.drills && today.drills.every((id) => COACH_DRILLS.some((d) => d.id === id))) {
+    drills = today.drills.map((id) => COACH_DRILLS.find((d) => d.id === id));
+  } else {
+    const taken = new Set();
+    const take = (areas, key, i) => { const d = pickDrill(areas, key, taken, slot[i]) || pickDrill(areas, key, taken, 99); if (d) taken.add(d.id); return d; };
+    const second = problems.find((f) => focus && f.area !== focus.area);
+    drills = [
+      take(['warmup', 'technique'], 'warm', 0),
+      take(focus ? drillAreas(focus) : ['doubles', 'scoring'], 'focus', 1),
+      take(second ? drillAreas(second) : focus && focus.area === 'doubles' ? ['scoring'] : ['doubles', 'checkout'], 'second', 2),
+    ].filter(Boolean);
+  }
+  const parts = drills.length === 3 ? [0.2, 0.45, 0.35] : drills.length === 2 ? [0.3, 0.7] : [1];
+  const steps = drills.map((d, i) => ({ d, min: Math.max(5, Math.round((total * parts[i]) / 5) * 5), how: fill(d.how), goal: fill(d.goal), app: fill(d.app) }));
+  if (X && X.avg && !comeback) steps.push({ game: true, min: 10, how: 'Na koniec 3 legi ' + (X.key ? X.key.split(' · ')[0] : '501') + ' z botem ' + P.bot + ' – sprawdź pod presją to, co ćwiczyłeś.' });
+
+  // porada dnia (nie powtarzaj przez ~30 dni; preferuj obszar celu dnia)
+  const usedTips = used('tip', 30);
+  const rt = rndFor('tip');
+  const tipPool = COACH_TIPS.filter((t) => !usedTips.has(t.id));
+  const pool = tipPool.length ? tipPool : COACH_TIPS;
+  const near = focus ? pool.filter((t) => t.area.indexOf(focus.area) >= 0) : [];
+  const tip = (today && COACH_TIPS.find((t) => t.id === today.tip)) || (near.length && rt() < 0.6 ? coachPick(rt, near) : coachPick(rt, pool));
+  const opener = coachPick(rndFor('open'), COACH_OPENERS);
+
+  // droga dnia: wartość z najsłabszego przedziału RC albo losowa z tabeli
+  const rc = rndFor('co');
+  const coKeys = Object.keys(COACH_CHECKOUTS).map(Number);
+  let coPool = coKeys;
+  if (A.rc && A.rc.weak) { const [lo, hi] = A.rc.weak.split('–').map(Number); const f = coKeys.filter((k) => k >= lo && k <= hi); if (f.length) coPool = f; }
+  const coVal = coachPick(rc, coPool);
+
+  // „od ostatniej wizyty”
+  const snap = { at: A.now.toISOString(), x01: A.n.x01, avg: X ? X.avg : null, co: X ? X.co : null, dbl: A.dbl.rate, bobs: A.bobs ? A.bobs.last10 : null, idx: A.n.idx };
+  const prevDay = recentDays.slice().reverse().find((d) => days[d].snap);
+  const prev = prevDay ? days[prevDay].snap : null;
+
+  // zapis (tylko gdy coś się zmieniło); historia max 40 dni
+  const entry = { focus: focus ? focus.id : null, drills: drills.map((d) => d.id), tip: tip ? tip.id : null, snap };
+  days[A.day] = entry;
+  for (const d of Object.keys(days).sort().slice(0, -40)) delete days[d];
+  try { if (accountId === acct) await rawTx(await rawDb(acct), ['meta'], 'readwrite', (tx) => tx.objectStore('meta').put({ k: 'coach', days })); } catch (e) { /* tylko wygoda */ }
+
+  return { F, focus, steps, total, tip, opener, co: { v: coVal, route: COACH_CHECKOUTS[coVal] }, prev, prevDay, snap };
+}
+
+// ---------- widok ----------
+
+function coachHtml(A, V, wide) {
+  const X = A.x01;
+  const box = (inner, span) => '<div' + (span ? ' class="' + span + '"' : '') + ' style="margin:10px 0;padding-top:8px;border-top:1px solid #333">' + inner + '</div>';
+  const head = (t) => '<div style="margin-top:8px;padding-top:8px;border-top:1px solid #333;font-size:12px;color:#9ca3af">' + t + '</div>';
+  const facts = (f) => (f.facts.length ? '<div>' + f.facts.map(([l, v]) => esc(l) + ': <b>' + esc(v) + '</b>').join(' · ') + '</div>' : '');
+  let html = '';
+
+  // powitanie + krótko o ostatnich grach
+  const ls = X && X.lastSession;
+  const when = A.act.idle == null ? '' : A.act.idle === 0 ? 'dziś' : A.act.idle === 1 ? 'wczoraj' : A.act.idle + ' dni temu';
+  html += box('<div class="ads-hello">' + coachArt(A, V) + '<div><div style="font-size:15px;font-weight:600">' + esc(V.opener) + '</div>' +
+    (A.act.lastAt ? '<div style="margin-top:4px;color:#9ca3af;font-size:12px">Ostatnia gra ' + when + ' · w tym tygodniu ' + A.act.days7 + ' ' + (A.act.days7 === 1 ? 'dzień' : 'dni') + ' z grą' + (A.act.streak >= 2 ? ' · seria ' + A.act.streak + ' dni' : '') + '</div>' : '') +
+    (ls ? '<div style="margin-top:6px">Ostatnia sesja X01: <b>' + coachF(ls.avg) + '</b> śr. · <b>' + ls.won + '/' + ls.n + '</b> legów · CO <b>' + coachPct(ls.co) + '</b></div>' : '') + '</div>' + (wide ? '<!--ads-hello-side-->' : '') + '</div>', wide ? 'ads-span' : '');
+
+  // cel dnia
+  if (V.focus) {
+    html += box('<div style="color:#93c5fd;font-size:11px;font-weight:600;letter-spacing:.04em">CEL NA DZIŚ</div>' +
+      '<div style="font-size:15px;font-weight:600;margin-top:2px">' + esc(V.focus.title) + '</div>' +
+      '<div style="margin-top:4px">' + esc(V.focus.text) + '</div>' + facts(V.focus));
+  }
+
+  // plan
+  if (V.steps.length) {
+    html += head('Plan na dziś (~' + V.steps.reduce((a, s) => a + s.min, 0) + ' min):') +
+      V.steps.map((s, i) => '<div class="ads-step"><span class="ads-stepn">' + (i + 1) + '</span><div><b>' + esc(s.game ? 'Mecz kontrolny' : s.d.name) + '</b> <span style="color:#9ca3af">· ' + s.min + ' min</span>' +
+        '<small>' + esc(s.how) + '</small>' + (s.goal ? '<small>🎯 ' + esc(s.goal) + '</small>' : '') + (s.app ? '<small>▶ ' + esc(s.app) + '</small>' : '') + '</div></div>').join('');
+  }
+
+  // pozostałe wnioski
+  const icon = (f) => (f.kind === 'good' ? '✅' : f.kind === 'info' ? '💡' : '⚠️');
+  const others = V.F.filter((f) => f !== V.focus).sort((a, b) => (a.kind === 'good') - (b.kind === 'good') || b.sev - a.sev).slice(0, 6);
+  if (others.length) {
+    html += head('Co jeszcze widzę:') +
+      others.map((f) => '<div class="ads-note-row"><span>' + icon(f) + '</span><div><b>' + esc(f.title) + '</b><small>' + esc(f.text) + '</small></div></div>').join('');
+  }
+
+  // od ostatniej wizyty
+  const P = V.prev;
+  if (P) {
+    const d = (a, b, n, lower) => (a == null || b == null ? '' : ' ' + uiDelta(a - b, n == null ? 1 : n, lower));
+    const ago = coachDaysAgo(V.prevDay + 'T12:00:00', A.now);
+    const rows = [];
+    if (A.n.x01 - P.x01 > 0) rows.push('Nowe legi X01: <b>' + (A.n.x01 - P.x01) + '</b>');
+    if (X && X.avg != null && P.avg != null) rows.push('Średnia: <b>' + coachF(X.avg) + '</b>' + d(X.avg, P.avg));
+    if (X && X.co != null && P.co != null) rows.push('Checkout: <b>' + coachPct(X.co) + '</b>' + d(X.co, P.co));
+    if (A.dbl.rate != null && P.dbl != null) rows.push('Double: <b>' + coachPct(A.dbl.rate * 100) + '</b>' + d(A.dbl.rate * 100, P.dbl * 100));
+    if (rows.length) html += head('Od ostatniej wizyty (' + (ago === 1 ? 'wczoraj' : ago + ' dni temu') + '):') + '<div style="font-size:12px">' + rows.join(' · ') + '</div>';
+  }
+
+  // wiedza na dziś
+  if (V.tip || V.co.route) {
+    html += box('<div style="color:#93c5fd;font-size:11px;font-weight:600;letter-spacing:.04em">WIEDZA NA DZIŚ</div>' +
+      (V.tip ? '<div style="margin-top:4px">' + esc(V.tip.text) + '</div>' : '') +
+      (V.co.route ? '<div class="ads-route" style="margin-top:8px;font-size:12px;color:#9ca3af">Droga dnia: <b style="color:#e5e7eb">' + V.co.v + '</b> = <b style="color:#e5e7eb">' + esc(V.co.route) + '</b></div>' : ''));
+  }
+
+  // pełny ekran: postępy tydzień po tygodniu
+  if (wide && X && X.weeks.length >= 3) {
+    const pts = (k) => X.weeks.filter((w) => w[k] != null).map((w) => ({ v: Math.round(w[k] * 10) / 10, at: w.at }));
+    html += uiCard('Postępy – ostatnie tygodnie', 'other',
+      '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px">' +
+      '<div><div style="font-size:12px;color:#9ca3af">Średnia X01 w tygodniu</div>' + lineChart(pts('avg'), { roll: 3, best: 'max', width: 420, height: 170, labels: { value: 'średnia tygodnia', roll: 'średnia z 3 tyg.', best: 'najlepszy' } }) + '</div>' +
+      '<div><div style="font-size:12px;color:#9ca3af">Checkout % w tygodniu</div>' + lineChart(pts('co'), { roll: 3, best: 'max', width: 420, height: 170, fmtValue: (v) => v + '%', labels: { value: 'CO% tygodnia', roll: 'średnia z 3 tyg.', best: 'najlepszy' } }) + '</div>' +
+      '</div>', 'ads-span2');
+  }
+
+  // raport dla AI + podstawa (pełny ekran: w pasku powitania, żeby nie zostawała samotna karta)
+  const basis = 'Podstawa: ' + [A.n.x01 ? A.n.x01 + ' legów X01' + (X && X.key ? ' (' + esc(X.key) + ')' : '') : null, A.bobs ? A.bobs.n + " Bob's 27" : null, A.rc ? A.rc.n + ' Random Checkout' : null, A.aim ? A.aim.n + ' lotek z pozycją' : null].filter(Boolean).join(', ') +
+    '. Normy orientacyjne. Nowa analiza codziennie.';
+  if (wide) {
+    return html.replace('<!--ads-hello-side-->', '<div class="ads-hello-side"><button class="ads-btn" data-ads-action="report" title="Zwięzły raport do wklejenia w rozmowę z AI (dodatek niczego nie wysyła)">' + icon('down', 15) + 'Kopiuj raport dla AI</button>' +
+      '<small>' + basis + '</small></div>');
+  }
+  html += box('<div style="display:flex;gap:10px;align-items:center"><div style="flex:1;font-size:12px;color:#9ca3af">Chcesz pogadać o treningu? Skopiuj zwięzły raport i wklej go do rozmowy z AI (dodatek niczego nie wysyła).</div>' +
+    '<button class="ads-btn" data-ads-action="report">Kopiuj raport</button></div>' +
+    '<div style="margin-top:8px;font-size:11px;color:#9ca3af">' + basis + '</div>');
+  return html;
+}
+
+// mała tarcza: 20 sektorów na przemian, pierścienie double/treble czerwono-zielone, bull
+function coachArtBoard(cx, cy, r) {
+  const pt = (rr, deg) => { const t = ((deg - 90) * Math.PI) / 180; return (cx + rr * Math.cos(t)).toFixed(2) + ' ' + (cy + rr * Math.sin(t)).toFixed(2); };
+  const ring = (r0, r1, a0, a1, fill) => '<path d="M' + pt(r1, a0) + 'A' + r1 + ' ' + r1 + ' 0 0 1 ' + pt(r1, a1) + 'L' + pt(r0, a1) + 'A' + r0 + ' ' + r0 + ' 0 0 0 ' + pt(r0, a0) + 'Z" fill="' + fill + '"/>';
+  let g = '<circle cx="' + cx + '" cy="' + cy + '" r="' + (r + 3) + '" fill="#0b1220" stroke="#334766" stroke-width="1.5"/>';
+  for (let i = 0; i < 20; i++) {
+    const a0 = i * 18 - 9, a1 = a0 + 18, even = i % 2 === 0;
+    g += ring(r * 0.1, r, a0, a1, even ? '#1f2937' : '#d6cfb8');
+    g += ring(r * 0.9, r, a0, a1, even ? '#dc2626' : '#16a34a') + ring(r * 0.55, r * 0.63, a0, a1, even ? '#dc2626' : '#16a34a');
+  }
+  return g + '<circle cx="' + cx + '" cy="' + cy + '" r="' + r * 0.1 + '" fill="#16a34a"/><circle cx="' + cx + '" cy="' + cy + '" r="' + r * 0.045 + '" fill="#dc2626"/>';
+}
+// lotka: grot w (x, y), korpus pod kątem ang (stopnie, 0 = w prawo, ujemne = w górę)
+const coachArtDart = (x, y, ang, sc) => '<g transform="translate(' + x + ' ' + y + ') rotate(' + ang + ') scale(' + (sc || 0.9) + ')"><path d="M0 0 9 0" stroke="#e2e8f0" stroke-width="1.6" stroke-linecap="round"/>' +
+  '<rect x="8" y="-2.4" width="12" height="4.8" rx="2" fill="#94a3b8"/><path d="M11 -2.4v4.8M14 -2.4v4.8M17 -2.4v4.8" stroke="#64748b" stroke-width=".8"/><path d="M20 -1 27 -1 27 1 20 1Z" fill="#cbd5e1"/><path d="M25 0 35 -7 32 0 35 7Z" fill="#3b82f6"/></g>';
+
+/**
+ * Obrazek przy powitaniu, dobrany do sytuacji: rekord → puchar, seria dni → płomień,
+ * powrót po przerwie → wschód słońca, cel dnia na double → tarcza z lotką w doublu, inaczej lotka w T20.
+ * Klasa ads-i: uiPolish nie rozciąga go na szerokość panelu.
+ */
+function coachArt(A, V) {
+  const has = (id) => V.F.some((f) => f.id === id);
+  const svg = (inner, label) => '<svg class="ads-i ads-art" width="64" height="64" viewBox="0 0 64 64" fill="none" role="img" aria-label="' + label + '">' + inner + '</svg>';
+  const board = coachArtBoard, dart = coachArtDart;
+  if (has('f-rec-session') || has('f-bobs-rec')) {
+    return svg('<path d="M22 12h20v10a10 10 0 0 1-20 0Z" fill="#facc15"/><path d="M22 15h-6a6 6 0 0 0 7 9M42 15h6a6 6 0 0 1-7 9" stroke="#facc15" stroke-width="2.5"/>' +
+      '<path d="M29 32h6v8h-6Z" fill="#eab308"/><rect x="23" y="40" width="18" height="5" rx="1.5" fill="#ca8a04"/><path d="M32 16l1.8 3.6 4 .6-2.9 2.8.7 4-3.6-1.9-3.6 1.9.7-4-2.9-2.8 4-.6Z" fill="#fef9c3"/>' +
+      '<path d="M10 10l2 2M54 10l-2 2M8 30h3M53 30h3" stroke="#fde68a" stroke-width="2" stroke-linecap="round"/>', 'puchar');
+  }
+  if (has('f-comeback')) {
+    return svg('<path d="M8 44h48" stroke="#475569" stroke-width="2" stroke-linecap="round"/><path d="M16 44a16 16 0 0 1 32 0Z" fill="#f59e0b"/>' +
+      '<path d="M32 18v-6M16 26l-4-4M48 26l4-4M10 38H5M54 38h5" stroke="#fbbf24" stroke-width="2.5" stroke-linecap="round"/>', 'powrót');
+  }
+  if (A.act.streak >= 3) {
+    return svg('<g transform="translate(32 34) scale(1.75) translate(-20.5 -23)"><path d="M16 30c-6-6-2-14 4-18-1 5 3 7 5 9 2-4 1-8 0-10 7 3 10 12 6 19-2 3-6 4-9 4-3 0-5-1-6-4Z" fill="#f97316"/>' +
+      '<path d="M19 30c-2-3 0-6 2-8 0 3 2 4 3 5 1-2 1-3 1-5 3 2 4 6 2 9-2 2-6 2-8-1Z" fill="#fde047"/></g>' +
+      '<text x="32" y="61" text-anchor="middle" fill="#fdba74" font-size="10" font-weight="700" font-family="system-ui">' + A.act.streak + ' dni</text>', 'seria');
+  }
+  if (V.focus && (V.focus.area === 'doubles' || V.focus.area === 'checkout')) {
+    return svg(board(27, 37, 23) + dart(27, 16.5, -25), 'double');
+  }
+  return svg(board(27, 37, 23) + dart(27, 23.5, -32), 'tarcza');
+}
+
+// ---------- raport dla AI ----------
+
+function coachReport(A, V) {
+  const X = A.x01, L = [];
+  L.push('Jesteś moim trenerem darta. Poniżej moje statystyki z Autodarts (liczone lokalnie). Oceń mocne i słabe strony i zaproponuj plan treningu na 2 tygodnie (sesje po ok. ' + V.total + ' min). Pytaj, jeśli czegoś brakuje.');
+  L.push('');
+  L.push('AKTYWNOŚĆ: dni z grą w 28 dni: ' + A.act.days28 + '; w tym tygodniu: ' + A.act.days7 + '; ostatnia gra: ' + (A.act.idle == null ? '–' : A.act.idle + ' dni temu') + '; typowa sesja: ' + (A.act.sessMin ? Math.round(A.act.sessMin) + ' min' : '–') + '.');
+  if (A.act.mixTot) L.push('FORMATY (lotki, 28 dni): ' + Object.keys(A.act.mix).sort((a, b) => A.act.mix[b] - A.act.mix[a]).map((k) => k + ' ' + coachPct((A.act.mix[k] / A.act.mixTot) * 100)).join(', ') + '.');
+  if (X) {
+    L.push('X01 (' + X.key + ', ' + A.n.x01 + ' legów ogółem, ostatnie ' + X.recent.length + ' legów): średnia ' + coachF(X.avg) + (X.avgBase != null ? ' (wcześniej ' + coachF(X.avgBase) + ')' : '') +
+      '; first 9 ' + coachF(X.f9) + '; po 9 lotkach ' + coachF(X.rest) + '; checkout ' + coachPct(X.co) + ' (' + X.coAtt + ' lotek w double)' + '; wygrane legi ' + coachPct(X.win * 100) +
+      (X.t100 != null ? '; 100+ na leg ' + coachF(X.t100, 2) : '') + (X.wonDarts ? '; lotki na wygrany leg ' + coachF(X.wonDarts) : '') + '.');
+    if (X.fatigue) L.push('Sesje X01: druga połowa sesji średnio ' + coachF(X.fatigue.d) + ' pkt słabsza (typowo ' + X.fatigue.med + ' legów na sesję).');
+    if (X.warm) L.push('Pierwsze 2 legi sesji średnio ' + coachF(X.warm.d) + ' pkt słabsze niż reszta.');
+    if (A.dbl.finTot) L.push('Najczęstsze double kończące: ' + Object.keys(X.fin).sort((a, b) => X.fin[b] - X.fin[a]).slice(0, 5).map((k) => k + '×' + X.fin[k]).join(', ') + '.');
+  }
+  if (A.dbl.rank.length) L.push('DOUBLE (X01 + Bob\'s 27): średnio ' + coachPct(A.dbl.rate * 100) + '; najsłabsze: ' + A.dbl.rank.slice(0, 4).map((k) => coachDartName(k) + ' ' + A.dbl.all[k].h + '/' + A.dbl.all[k].a).join(', ') + '; najlepsze: ' + A.dbl.rank.slice(-3).reverse().map((k) => coachDartName(k) + ' ' + A.dbl.all[k].h + '/' + A.dbl.all[k].a).join(', ') + '.');
+  if (A.bobs) L.push('BOB\'S 27: ' + A.bobs.n + ' legów; średnia z ostatnich 10: ' + Math.round(A.bobs.last10) + (A.bobs.prev10 != null ? ' (poprzednie 10: ' + Math.round(A.bobs.prev10) + ')' : '') + '; rekord ' + A.bobs.best + '.');
+  if (A.rc) L.push('RANDOM CHECKOUT: ' + coachPct(A.rc.rate * 100) + ' udanych; wg przedziałów: ' + Object.keys(A.rc.by).sort((a, b) => parseInt(a, 10) - parseInt(b, 10)).map((k) => k + ' ' + A.rc.by[k].ok + '/' + A.rc.by[k].n).join(', ') + '.');
+  if (A.aim) L.push('CELNOŚĆ T20 (' + A.aim.n + ' lotek przy >170): T20 ' + coachPct(A.aim.t20 * 100) + ', 1 ' + coachPct(A.aim.s1 * 100) + ', 5 ' + coachPct(A.aim.s5 * 100) + '; średnie przesunięcie ' + coachF(A.aim.dx, 0) + ' mm poziomo, ' + coachF(A.aim.dy, 0) + ' mm pionowo.');
+  const probs = V.F.filter((f) => f.kind === 'problem');
+  if (probs.length) L.push('WNIOSKI AUTOMATYCZNE: ' + probs.map((f) => f.title).join('; ') + '.');
+  return L.join('\n');
+}
 
 // ===== src/core/settingstab.js =====
 // ---------------------------------------------------------------------------
@@ -2539,6 +4726,11 @@ registerModule({
     return card('gear', 'Ustawienia',
       row('<label for="ads-gap">Nowa sesja po przerwie (minuty)</label>', 'Od 15 do 1440. Dłuższa przerwa między legami zaczyna nową sesję X01.', '<input id="ads-gap" type="number" min="15" max="1440" step="15" value="' + getSetting('sessionGapMin') + '" data-ads-change="gap">') +
       row('<label for="ads-auto">Podsumowanie po meczu</label>', 'Po wyjściu z meczu jedna mała synchronizacja, najwyżej co 2 minuty.', '<input id="ads-auto" type="checkbox" ' + (getSetting('autoSync') ? 'checked' : '') + ' data-ads-change="autosync">')) +
+    card('eye', 'Widoczne zakładki',
+      '<div class="ads-note" style="margin-bottom:6px">Odznacz, czego nie chcesz widzieć w menu. Dane nadal się pobierają, więc po ponownym włączeniu wszystko od razu jest.</div>' +
+      UI_GROUPS.filter((g) => groupModules(g.id).length).map((g) => '<label class="ads-row" style="cursor:pointer"><span style="display:flex;align-items:center;gap:8px;flex:1">' + icon(g.id, 18) + esc(g.name) +
+        (groupModules(g.id).length > 1 ? '<small style="display:inline;margin-left:4px">' + esc(groupModules(g.id).map((m) => m.tab || m.name).join(', ')) + '</small>' : '') + '</span>' +
+        '<input type="checkbox" ' + (uiGroupHidden(g.id) ? '' : 'checked') + ' data-ads-change="group" data-group="' + esc(g.id) + '"></label>').join('')) +
     card('data', 'Twoje dane',
       '<div class="ads-tiles" style="margin:0 0 10px">' + tile('Mecze ze szczegółami', full.length, 'z ' + sum.count + ' na liście') + tile('Miejsce na dysku', size(sum.bytes)) + tile('Lista meczów', list && list.complete ? 'pełna' : 'do sprawdzenia', list && list.complete ? '' : 'przy Odśwież') + '</div>' +
       '<table><tr><th>Wariant</th><th>Mecze</th></tr>' + Object.keys(sum.byVariant).sort().map((k) => '<tr><td>' + esc(k) + '</td><td>' + sum.byVariant[k] + '</td></tr>').join('') + '</table>' +
@@ -2547,6 +4739,7 @@ registerModule({
     card('calc', 'Narzędzia',
       row('Kopia zapasowa', 'Zapisuje mecze i statystyki do pliku JSON w Pobranych.', '<button class="ads-btn" data-ads-action="export">' + icon('down', 15) + 'Eksportuj</button>') +
       row('Przywróć z kopii', 'Dopisuje mecze z pliku tego konta i przywraca zapisane w nim ustawienia.', '<label class="ads-btn">' + icon('up', 15) + 'Importuj<input type="file" class="ads-file" accept=".json,application/json" data-ads-change="import"></label>') +
+      row('Zresetuj trenera', 'Wyłącza trenera (wraca jego ekran powitalny) i czyści historię porad i ćwiczeń – rotacja zacznie się od nowa.', '<button class="ads-btn" data-ads-action="coach-reset">' + icon('coach', 15) + 'Resetuj</button>') +
       row('Przelicz statystyki', 'Liczy wszystko od nowa z zapisanych meczów. Bez zapytań do API.', '<button class="ads-btn" data-ads-action="rederive">' + icon('refresh', 15) + 'Przelicz</button>')) +
     card('info', 'O dodatku', '<details><summary>Wersja ' + ADS_VERSION + ' · co robi i co z Twoimi danymi</summary><div style="margin-top:10px;font-size:12px">' + welcomeText() + '</div></details>') +
     card('trash', 'Usuń moje dane', '<div class="ads-note" style="margin-bottom:10px">Usuwa z tej przeglądarki mecze i statystyki tego konta, także kopie ze starszych wersji należące do tego konta, oraz Twoją zgodę. Nic nie zmienia na koncie Autodarts.</div>' +
@@ -2564,6 +4757,18 @@ registerModule({
     } else if (name === 'autosync') {
       setSetting('autoSync', !!el.checked);
       ctx.setStatus('Podsumowanie po meczu: ' + (el.checked ? 'włączone.' : 'wyłączone.'), COLORS.good);
+    } else if (name === 'group') {
+      const gid = el.dataset.group;
+      const hidden = new Set(getSetting('hiddenGroups') || []);
+      if (el.checked) hidden.delete(gid); else hidden.add(gid);
+      if (!UI_GROUPS.some((g) => groupModules(g.id).length && !hidden.has(g.id))) { el.checked = true; ctx.setStatus('Zostaw widoczną co najmniej jedną zakładkę.'); return; }
+      setSetting('hiddenGroups', [...hidden]);
+      drawTabs(modules.find((m) => m.id === 'settings'));
+      const name = (UI_GROUPS.find((g) => g.id === gid) || {}).name || gid;
+      ctx.setStatus((el.checked ? 'Pokazano: ' : 'Ukryto: ') + name + '.', COLORS.good);
+    } else if (name === 'coach-reset') {
+      await coachReset(await currentAccount());
+      ctx.setStatus('Trener zresetowany – w zakładce Trener znów jest ekran powitalny.', COLORS.good);
     } else if (name === 'rederive') {
       ctx.setStatus('Przeliczam z danych lokalnych…');
       const ok = await rederiveModules();
@@ -2651,6 +4856,10 @@ function importSettings(json) {
   if (!s || typeof s !== 'object') return;
   if (Number.isFinite(s.sessionGapMin)) setSetting('sessionGapMin', Math.max(15, Math.min(1440, Math.round(s.sessionGapMin))));
   if (typeof s.autoSync === 'boolean') setSetting('autoSync', s.autoSync);
+  if (Array.isArray(s.hiddenGroups)) {
+    const h = s.hiddenGroups.filter((g) => UI_GROUPS.some((x) => x.id === g));
+    if (UI_GROUPS.some((g) => groupModules(g.id).length && h.indexOf(g.id) < 0)) setSetting('hiddenGroups', h);
+  }
 }
 
 // ===== src/main.js =====
@@ -2677,7 +4886,7 @@ window.__adstats = {
   get: async (path) => { await consentGate(); return apiGet(path); },
   selfCheck,
   // dla testów (tests/run.js)
-  _t: { boardTargetXY, boardPolarOffset, boardAngle, x01MyLegs, x01Darts, bobsRounds, slimStats, getSetting, setSetting, syncAll, importBackup, exportBackup, hasConsent, setConsent, acceptWelcome, deleteMyData, welcomeText, autoSyncNow, UI_GROUPS, groupModules, showToast },
+  _t: { coach: { analyze: coachAnalyze, plan: coachPlanDay, findings: coachFindings, report: coachReport, bench: coachBench, reset: coachReset }, boardTargetXY, boardPolarOffset, boardAngle, x01MyLegs, x01Darts, bobsRounds, slimStats, getSetting, setSetting, syncAll, importBackup, exportBackup, hasConsent, setConsent, acceptWelcome, deleteMyData, welcomeText, autoSyncNow, UI_GROUPS, groupModules, showToast, uiLastTab, uiVisibleGroups, uiGroupHidden },
 };
 
 /**
