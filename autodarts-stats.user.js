@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Autodarts Stats
 // @namespace    https://barthicus.github.io/autodarts-stats-install/
-// @version      3.4.0
+// @version      3.4.1
 // @description  Nieoficjalne statystyki meczów Autodarts (niezależny dodatek)
 // @match        https://play.autodarts.com/*
 // @match        https://play.autodarts.io/*
@@ -18,7 +18,7 @@
   if (window.__adstats) { if ("userscript" === 'bookmarklet') window.__adstats.open(); return; }
   if (!/(^|\.)autodarts\.(com|io)$/.test(location.hostname)) { if ("userscript" === 'bookmarklet') alert('Otwórz play.autodarts.com i kliknij zakładkę ponownie.'); return; }
   const ADS_TARGET = "userscript";
-  const ADS_VERSION = "3.4.0";
+  const ADS_VERSION = "3.4.1";
 
 // ===== src/core/util.js =====
 // ---------------------------------------------------------------------------
@@ -4580,11 +4580,11 @@ function coachHtml(A, V, wide) {
   }
 
   // pozostałe wnioski
-  const icon = (f) => (f.kind === 'good' ? '✅' : f.kind === 'info' ? '💡' : '⚠️');
+  const kindIcon = (f) => (f.kind === 'good' ? '✅' : f.kind === 'info' ? '💡' : '⚠️');
   const others = V.F.filter((f) => f !== V.focus).sort((a, b) => (a.kind === 'good') - (b.kind === 'good') || b.sev - a.sev).slice(0, 6);
   if (others.length) {
     html += head('Co jeszcze widzę:') +
-      others.map((f) => '<div class="ads-note-row"><span>' + icon(f) + '</span><div><b>' + esc(f.title) + '</b><small>' + esc(f.text) + '</small></div></div>').join('');
+      others.map((f) => '<div class="ads-note-row"><span>' + kindIcon(f) + '</span><div><b>' + esc(f.title) + '</b><small>' + esc(f.text) + '</small></div></div>').join('');
   }
 
   // od ostatniej wizyty
