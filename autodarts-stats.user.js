@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Autodarts Stats
 // @namespace    https://barthicus.github.io/autodarts-stats-install/
-// @version      3.4.1
+// @version      3.5.0
 // @description  Nieoficjalne statystyki meczów Autodarts (niezależny dodatek)
 // @match        https://play.autodarts.com/*
 // @match        https://play.autodarts.io/*
@@ -18,7 +18,7 @@
   if (window.__adstats) { if ("userscript" === 'bookmarklet') window.__adstats.open(); return; }
   if (!/(^|\.)autodarts\.(com|io)$/.test(location.hostname)) { if ("userscript" === 'bookmarklet') alert('Otwórz play.autodarts.com i kliknij zakładkę ponownie.'); return; }
   const ADS_TARGET = "userscript";
-  const ADS_VERSION = "3.4.1";
+  const ADS_VERSION = "3.5.0";
 
 // ===== src/core/util.js =====
 // ---------------------------------------------------------------------------
@@ -559,6 +559,8 @@ function moduleMatches(c, mod) {
 //    bez limitu liczby meczów), potem tylko góra do pierwszego znanego meczu.
 // 2. Szczegóły /stats: tylko warianty z modułem, od najnowszych, najwyżej SYNC_MAX_PER_RUN na raz,
 //    przy większych ilościach wolniej (SYNC_BULK_GAP_MS). Niepobrane czekają w indeksie.
+//    Przy otwartym panelu ui.js sam dociąga kolejne partie, z przerwą SYNC_CHAIN_PAUSE_MS
+//    (najwyżej SYNC_CHAIN_MAX po sobie, bez dociągania po 429) – patrz syncChainOk.
 // 3. Dane modułów: liczone LOKALNIE z magazynu surowego (extract), zero zapytań.
 // ---------------------------------------------------------------------------
 
@@ -615,6 +617,11 @@ const SYNC_BREAKER = 3;          // tyle błędów meczów z rzędu = przerwij (
 const SYNC_BREAKER_GONE = 10;    // … dla 404/410 (skasowane mecze potrafią iść seriami)
 const SYNC_MATCH_STATUS = [400, 403, 404, 410, 422]; // plus 5xx: błąd może dotyczyć jednego meczu
 const SYNC_RETRY_MS = [3600000, 86400000, 7 * 86400000]; // kolejna próba po 1 h, 1 dniu, potem co 7 dni
+// Samoczynne dociąganie historii (tylko przy otwartym panelu). Autodarts nie publikuje limitów API, więc to
+// ostrożne założenia: partia 150 meczów (ok. 2,5 min po 1 zapytaniu/s) + przerwa = średnio < 1 zapytanie/s,
+// czyli wolniej niż ręczne klikanie „Pobierz kolejną partię” zaraz po partii.
+const SYNC_CHAIN_PAUSE_MS = 30000; // przerwa między partiami
+const SYNC_CHAIN_MAX = 20;         // najwyżej tyle partii po sobie (≈ 3000 meczów, ok. 1 h); potem znów kliknięcie
 
 let syncing = null;
 let lastSync = null; // { at, newMatches, pending }
@@ -652,6 +659,7 @@ async function doSyncAll(acct, onStatus, opts) {
   if (run.auto && !list) return null; // pierwsze pobranie historii tylko po otwarciu panelu
   await loadCache(acct, true);
   run.known = new Map((await rawIndex(acct)).map((m) => [m.id, m]));
+  const last429 = apiStats.last429;
 
   let error = null;
   try {
@@ -666,7 +674,31 @@ async function doSyncAll(acct, onStatus, opts) {
   const meta = await rawGetMeta(acct, 'list');
   lastSync = { at: new Date().toISOString(), newMatches: run.newIds.length, pending: p.pending };
   if (error) throw error;
-  return Object.assign(p, { newIds: run.newIds, saveOk, listComplete: !!(meta && meta.complete) });
+  return Object.assign(p, { newIds: run.newIds, saveOk, listComplete: !!(meta && meta.complete), throttled: apiStats.last429 !== last429 });
+}
+
+/**
+ * Czy po tej partii wolno samemu dociągnąć kolejną (n = liczba partii pobranych już po sobie).
+ * Nie, gdy: nic nie zostało, serwer odpowiedział 429 (wtedy decyduje użytkownik), brak miejsca, inna karta, limit partii.
+ */
+function syncChainOk(r, n) {
+  return !!r && !r.busy && !r.noConsent && r.saveOk !== false && !r.throttled &&
+    (r.pending > 0 || r.listComplete === false) && n < SYNC_CHAIN_MAX;
+}
+
+/** Szacowany czas pobrania `pending` meczów (ms): odstępy między zapytaniami + przerwy między partiami. */
+function syncEtaMs(pending) {
+  if (!(pending > 0)) return 0;
+  const gap = pending > SYNC_BULK_THRESHOLD ? SYNC_BULK_GAP_MS : API_MIN_GAP_MS;
+  return Math.round(pending * gap * 1.1) + (Math.ceil(pending / SYNC_MAX_PER_RUN) - 1) * SYNC_CHAIN_PAUSE_MS;
+}
+
+/** „zostało ok. 12 min” / „zostało mniej niż minuta” / '' */
+function syncEtaText(pending) {
+  const ms = syncEtaMs(pending);
+  if (!ms) return '';
+  const min = Math.round(ms / 60000);
+  return min < 1 ? 'zostało mniej niż minuta' : 'zostało ok. ' + min + ' min';
 }
 
 /** Ile meczów mamy / ile czeka / ile jest (na razie) niedostępnych. */
@@ -747,10 +779,11 @@ async function syncDetails(run) {
     .sort((a, b) => new Date(b.finishedAt) - new Date(a.finishedAt));
   const batch = todo.slice(0, run.auto ? SYNC_AUTO_MAX : SYNC_MAX_PER_RUN);
   const gap = batch.length > SYNC_BULK_THRESHOLD ? SYNC_BULK_GAP_MS : 0;
-  const { have, total } = syncProgress(known);
-  let row = 0;
+  const { have, total, pending } = syncProgress(known);
+  let row = 0, done = 0;
   for (const e of batch) {
-    st('Pobieram mecze… mam ' + (have + run.newIds.length) + ' z ' + total + (gap ? ' · tryb oszczędny' : ''));
+    const eta = run.auto ? '' : syncEtaText(pending - done++);
+    st('Pobieram mecze… mam ' + (have + run.newIds.length) + ' z ' + total + (gap ? ' · tryb oszczędny' : '') + (eta ? ' · ' + eta : ''));
     let s = null, err = null, got = false;
     try {
       s = await apiGet('/as/v0/matches/' + e.id + '/stats', st, gap);
@@ -1475,12 +1508,15 @@ function uiTips(root) {
 // core/ui.js – przycisk „📊 Autodarts Stats”, panel z zakładkami, opcje modułów, komunikat (toast)
 //
 // Synchronizacja z API: przy otwarciu panelu (najwyżej raz na UI_SYNC_MIN_GAP_MS) i przyciskiem
-// „Odśwież”. Przełączanie zakładek NIE wysyła zapytań.
+// „Odśwież”. Przełączanie zakładek NIE wysyła zapytań. Zaległą historię dociągamy sami partia po partii,
+// ale tylko przy otwartym panelu, z przerwą i limitem z sync.js (syncChainOk); „Wstrzymaj” albo zamknięcie
+// panelu przerywa dociąganie (bieżąca partia kończy się normalnie).
 // ---------------------------------------------------------------------------
 
 const UI_KEY = 'adstats-ui-v1'; // { tab, opts: { <moduleId>: {…} } } – tylko wygoda, może zniknąć
 const UI_SYNC_MIN_GAP_MS = 60 * 1000;
 let uiPanel, uiBody, uiStatus, uiTabs, uiRefresh, uiGear, uiFullBtn, uiWideNow = false, welcomeOn = false, statusDone = false, activeId = null, uiLastSyncAt = 0;
+const uiChain = { n: 0, timer: null }; // samoczynne dociąganie: partie pobrane po sobie, odliczanie do następnej
 
 function uiPrefs() { try { return JSON.parse(localStorage.getItem(UI_KEY)) || {}; } catch (e) { return {}; } }
 function uiSavePrefs(p) { try { localStorage.setItem(UI_KEY, JSON.stringify(p)); } catch (e) { /* ignore */ } }
@@ -1489,6 +1525,7 @@ function ensureUI() {
   if (document.getElementById('adstats-btn')) return;
   // inne konto w tej samej karcie: nie pokazuj danych poprzedniego
   onAccountChange = () => {
+    uiChainStop();
     uiLastSyncAt = 0; renderSeq++; uiBody.innerHTML = '';
     if (uiPanel.style.display === 'none') return;
     if (!hasConsent(accountId)) { showWelcome(); return; }
@@ -1595,7 +1632,11 @@ async function doOpenPanel() {
   runSync(false);
 }
 
-function closePanel() { uiPanel.style.display = 'none'; }
+function closePanel() {
+  uiPanel.style.display = 'none';
+  // przerwane dociąganie: ponowne otwarcie panelu od razu je wznowi (bez czekania minuty)
+  if (uiChain.timer) { uiChainStop(); uiLastSyncAt = 0; }
+}
 
 /**
  * Pełny ekran: ten sam HTML i logika, inny układ z CSS (menu z boku, karty w kolumnach 1–3 zależnie od szerokości).
@@ -1750,9 +1791,32 @@ async function renderModule(mod) {
   }
 }
 
-/** Synchronizacja z API i ponowny render. force=false: pomija, jeśli była < 1 min temu. */
-async function runSync(force) {
+function uiChainStop() { if (uiChain.timer) clearInterval(uiChain.timer); uiChain.timer = null; }
+
+/** Odliczanie do kolejnej partii; po nim runSync(true, true). „Wstrzymaj” zostawia ręczny przycisk. */
+function uiChainWait(r, left) {
+  uiChainStop();
+  const until = Date.now() + SYNC_CHAIN_PAUSE_MS;
+  const eta = syncEtaText(r.pending);
+  const pause = () => { uiChainStop(); setStatus(left + ' · wstrzymane.', null, { label: 'Pobierz kolejną partię', run: () => runSync(true) }); };
+  const tick = () => {
+    if (welcomeOn || uiPanel.style.display === 'none') { uiChainStop(); return; }
+    const s = Math.ceil((until - Date.now()) / 1000);
+    if (s <= 0) { uiChainStop(); runSync(true, true); return; }
+    setStatus(left + ' · następna partia za ' + s + ' s' + (eta ? ' · ' + eta : ''), null, { label: 'Wstrzymaj', run: pause });
+  };
+  uiChain.timer = setInterval(tick, 1000);
+  tick();
+}
+
+/**
+ * Synchronizacja z API i ponowny render. force=false: pomija, jeśli była < 1 min temu.
+ * chained = kolejna partia samoczynnego dociągania (inaczej licznik partii startuje od zera).
+ */
+async function runSync(force, chained) {
   if (!force && Date.now() - uiLastSyncAt < UI_SYNC_MIN_GAP_MS) return null;
+  uiChainStop();
+  if (!chained) uiChain.n = 0;
   uiLastSyncAt = Date.now();
   uiRefresh.disabled = true;
   uiRefresh.classList.add('spin');
@@ -1764,7 +1828,15 @@ async function runSync(force) {
     if (!(activeId === 'settings' && uiBody.contains(document.activeElement))) renderModule(modules.find((m) => m.id === activeId));
     if (r.busy) setStatus('Dane pobiera właśnie inna karta Autodarts.');
     else if (!r.saveOk) setStatus('Uwaga: brak miejsca na dysku – część statystyk się nie zapisała.', COLORS.bad);
-    else if (r.pending || r.listComplete === false) setStatus('Masz ' + r.have + ' z ' + r.total + (r.listComplete ? '' : '+') + ' meczów (od najnowszych).', null, { label: 'Pobierz kolejną partię', run: () => runSync(true) });
+    else if (r.pending || r.listComplete === false) {
+      const left = 'Masz ' + r.have + ' z ' + r.total + (r.listComplete ? '' : '+') + ' meczów (od najnowszych)';
+      const open = uiPanel.style.display !== 'none';
+      if (open && syncChainOk(r, ++uiChain.n)) uiChainWait(r, left);
+      else {
+        if (!open) uiLastSyncAt = 0; // panel zamknięty w trakcie partii: otwarcie od razu wznowi
+        setStatus(left + '.' + (r.throttled ? ' Serwer prosił o przerwę – dokończ za jakiś czas.' : ''), null, { label: 'Pobierz kolejną partię', run: () => runSync(true) });
+      }
+    }
     else if (r.dead) setStatus('Pobrane wszystko oprócz niedostępnych meczów: ' + r.dead + '.');
     else setStatus('');
     return r;
@@ -1802,7 +1874,7 @@ function showToast(html, ms) {
 // = podbij WELCOME_VERSION, ekran pokaże się ponownie. Tekst musi odpowiadać temu, co robi kod.
 // ---------------------------------------------------------------------------
 
-const WELCOME_VERSION = 1;
+const WELCOME_VERSION = 2; // 2: samoczynne dociąganie kolejnych partii
 const CONSENT_KEY = 'adstats-consent-v1';
 
 function consentAll() {
@@ -1845,12 +1917,14 @@ function welcomeText() {
     li('✅', 'Korzysta z Twojego zalogowania. Nie zna hasła, a tokenu nie zapisuje.') +
     h('Zanim zaczniesz') +
     li('⚠️', '<span><b>Używasz na własną odpowiedzialność.</b> Regulamin Autodarts zabrania automatycznego pobierania danych i nieautoryzowanych narzędzi bez pisemnej zgody. Autodarts może ograniczyć lub zablokować konto.</span>') +
-    li('⏳', 'Pierwsze pobranie idzie powoli, partiami po ' + SYNC_MAX_PER_RUN + ' meczów (ok. 2,5 min każda), żeby nie obciążać serwera.');
+    li('⏳', 'Pierwsze pobranie idzie powoli, jedno zapytanie na sekundę, partiami po ' + SYNC_MAX_PER_RUN + ' meczów (ok. 2,5 min każda), żeby nie obciążać serwera. ' +
+      'Gdy panel jest otwarty, kolejne partie pobierają się same, z ' + Math.round(SYNC_CHAIN_PAUSE_MS / 1000) + '-sekundową przerwą (najwyżej ' + SYNC_CHAIN_MAX + ' po sobie). Możesz to wstrzymać.');
 }
 
 /** Pokazuje ekran powitalny w panelu zamiast zakładek. */
 function showWelcome() {
   const acct = accountId;
+  uiChainStop();
   renderSeq++;
   welcomeOn = true;
   uiTabs.style.display = 'none';
@@ -4886,7 +4960,7 @@ window.__adstats = {
   get: async (path) => { await consentGate(); return apiGet(path); },
   selfCheck,
   // dla testów (tests/run.js)
-  _t: { coach: { analyze: coachAnalyze, plan: coachPlanDay, findings: coachFindings, report: coachReport, bench: coachBench, reset: coachReset }, boardTargetXY, boardPolarOffset, boardAngle, x01MyLegs, x01Darts, bobsRounds, slimStats, getSetting, setSetting, syncAll, importBackup, exportBackup, hasConsent, setConsent, acceptWelcome, deleteMyData, welcomeText, autoSyncNow, UI_GROUPS, groupModules, showToast, uiLastTab, uiVisibleGroups, uiGroupHidden },
+  _t: { coach: { analyze: coachAnalyze, plan: coachPlanDay, findings: coachFindings, report: coachReport, bench: coachBench, reset: coachReset }, boardTargetXY, boardPolarOffset, boardAngle, x01MyLegs, x01Darts, bobsRounds, slimStats, getSetting, setSetting, syncAll, syncChainOk, syncEtaMs, syncEtaText, importBackup, exportBackup, hasConsent, setConsent, acceptWelcome, deleteMyData, welcomeText, autoSyncNow, UI_GROUPS, groupModules, showToast, uiLastTab, uiVisibleGroups, uiGroupHidden },
 };
 
 /**
