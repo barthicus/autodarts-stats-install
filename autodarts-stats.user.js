@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Autodarts Stats
 // @namespace    https://barthicus.github.io/autodarts-stats-install/
-// @version      3.6.0
+// @version      3.7.0
 // @description  Nieoficjalne statystyki meczów Autodarts (niezależny dodatek)
 // @match        https://play.autodarts.com/*
 // @match        https://play.autodarts.io/*
@@ -18,7 +18,7 @@
   if (window.__adstats) { if ("userscript" === 'bookmarklet') window.__adstats.open(); return; }
   if (!/(^|\.)autodarts\.(com|io)$/.test(location.hostname)) { if ("userscript" === 'bookmarklet') alert('Otwórz play.autodarts.com i kliknij zakładkę ponownie.'); return; }
   const ADS_TARGET = "userscript";
-  const ADS_VERSION = "3.6.0";
+  const ADS_VERSION = "3.7.0";
 
 // ===== src/core/util.js =====
 // ---------------------------------------------------------------------------
@@ -965,6 +965,12 @@ function boardSvg(dots, size, heat) {
   const P = (x, y) => (c + x * k).toFixed(1) + ',' + (c - y * k).toFixed(1);
   let s = '<svg class="ads-board" width="' + S + '" height="' + S + '" style="display:block;margin:8px auto;font:10px system-ui">';
   s += '<circle cx="' + c + '" cy="' + c + '" r="' + (k * 1.0) + '" fill="#0f172a" stroke="#475569"/>';
+  // delikatne sektory i pierścienie jak na prawdziwej tarczy (pod lotkami)
+  for (let i = 0; i < 20; i++) {
+    const a0 = i * 18 - 9, a1 = a0 + 18, ring = 'fill="' + (i % 2 ? '#16a34a' : '#dc2626') + '" fill-opacity=".2"';
+    if (i % 2) s += artRing(c, c, k * BOARD_R.bullOut, k * BOARD_R.dIn, a0, a1, 'fill="#1b2740"');
+    s += artRing(c, c, k * BOARD_R.dIn, k, a0, a1, ring) + artRing(c, c, k * BOARD_R.tIn, k * BOARD_R.tOut, a0, a1, ring);
+  }
   if (heat && heat.length) s += boardHeatLayer(heat, c, k);
   for (const r of [BOARD_R.dIn, BOARD_R.tOut, BOARD_R.tIn, BOARD_R.bullOut, BOARD_R.bullIn]) s += '<circle cx="' + c + '" cy="' + c + '" r="' + (k * r).toFixed(1) + '" fill="none" stroke="#475569" stroke-width=".8"/>';
   for (let i = 0; i < 20; i++) {
@@ -1060,6 +1066,85 @@ function boardDoublesSvg(stats, size) {
   return s + '</svg>';
 }
 
+// ===== src/core/art.js =====
+// ---------------------------------------------------------------------------
+// core/art.js – małe ilustracje SVG: tarcza, lotka i obrazek w tle głównej karty każdej zakładki
+//
+// Wszystko rysowane w kodzie (bez plików i zewnętrznych adresów). Kolor główny = currentColor, czyli kolor
+// grupy z UI_GROUPS (--ac). Ozdoby mają aria-hidden i klasę ads-i, więc uiPolish ich nie skaluje.
+// ---------------------------------------------------------------------------
+
+const artPt = (cx, cy, r, deg) => { const t = ((deg - 90) * Math.PI) / 180; return (cx + r * Math.cos(t)).toFixed(2) + ' ' + (cy + r * Math.sin(t)).toFixed(2); };
+/** Wycinek pierścienia r0–r1 od kąta a0 do a1 (stopnie, 0 = góra, zgodnie ze wskazówkami). */
+const artRing = (cx, cy, r0, r1, a0, a1, attrs) => '<path d="M' + artPt(cx, cy, r1, a0) + 'A' + r1.toFixed(2) + ' ' + r1.toFixed(2) + ' 0 0 1 ' + artPt(cx, cy, r1, a1) + 'L' + artPt(cx, cy, r0, a1) + 'A' + r0.toFixed(2) + ' ' + r0.toFixed(2) + ' 0 0 0 ' + artPt(cx, cy, r0, a0) + 'Z" ' + attrs + '/>';
+
+/** Mała tarcza w prawdziwych kolorach: 20 sektorów na przemian, pierścienie double/treble czerwono-zielone, bull. */
+function artBoard(cx, cy, r) {
+  let g = '<circle cx="' + cx + '" cy="' + cy + '" r="' + (r + 3) + '" fill="#0b1220" stroke="#334766" stroke-width="1.5"/>';
+  for (let i = 0; i < 20; i++) {
+    const a0 = i * 18 - 9, a1 = a0 + 18, even = i % 2 === 0, col = 'fill="' + (even ? '#dc2626' : '#16a34a') + '"';
+    g += artRing(cx, cy, r * 0.1, r, a0, a1, 'fill="' + (even ? '#1f2937' : '#d6cfb8') + '"');
+    g += artRing(cx, cy, r * 0.9, r, a0, a1, col) + artRing(cx, cy, r * 0.55, r * 0.63, a0, a1, col);
+  }
+  return g + '<circle cx="' + cx + '" cy="' + cy + '" r="' + r * 0.1 + '" fill="#16a34a"/><circle cx="' + cx + '" cy="' + cy + '" r="' + r * 0.045 + '" fill="#dc2626"/>';
+}
+
+/** Lotka: grot w (x, y), korpus pod kątem ang (stopnie, 0 = w prawo, ujemne = w górę); fl = kolor piórek. */
+const artDart = (x, y, ang, sc, fl) => '<g transform="translate(' + x + ' ' + y + ') rotate(' + ang + ') scale(' + (sc || 0.9) + ')"><path d="M0 0 9 0" stroke="#e2e8f0" stroke-width="1.6" stroke-linecap="round"/>' +
+  '<rect x="8" y="-2.4" width="12" height="4.8" rx="2" fill="#94a3b8"/><path d="M11 -2.4v4.8M14 -2.4v4.8M17 -2.4v4.8" stroke="#64748b" stroke-width=".8"/><path d="M20 -1 27 -1 27 1 20 1Z" fill="#cbd5e1"/><path d="M25 0 35 -7 32 0 35 7Z" fill="' + (fl || '#3b82f6') + '"/></g>';
+
+/** Tarcza w jednym kolorze (tło ozdobne). hits = pola do podświetlenia: ['t20', 'd16', 'b']. */
+function artTarget(cx, cy, r, hits) {
+  const on = (k) => (hits || []).indexOf(k) >= 0;
+  const f = (o) => 'fill="currentColor" fill-opacity="' + o + '"';
+  let g = '<circle cx="' + cx + '" cy="' + cy + '" r="' + (r * 1.13).toFixed(1) + '" ' + f(0.05) + '/><circle cx="' + cx + '" cy="' + cy + '" r="' + (r * 1.13).toFixed(1) + '" stroke="currentColor" stroke-opacity=".25"/>';
+  for (let i = 0; i < 20; i++) {
+    const n = BOARD_ORDER[i], a0 = i * 18 - 9, a1 = a0 + 18, even = i % 2 === 0;
+    if (even) g += artRing(cx, cy, r * 0.1, r * 0.92, a0, a1, f(0.09));
+    g += artRing(cx, cy, r * 0.92, r, a0, a1, f(on('d' + n) ? 1 : even ? 0.38 : 0.17));
+    g += artRing(cx, cy, r * 0.56, r * 0.64, a0, a1, f(on('t' + n) ? 1 : even ? 0.38 : 0.17));
+  }
+  return g + '<circle cx="' + cx + '" cy="' + cy + '" r="' + r * 0.1 + '" ' + f(0.25) + '/><circle cx="' + cx + '" cy="' + cy + '" r="' + r * 0.045 + '" ' + f(on('b') ? 1 : 0.6) + '/>';
+}
+
+const artSpark = (x, y, s) => '<path transform="translate(' + x + ' ' + y + ') scale(' + s + ')" d="M0-6 1.6-1.6 6 0 1.6 1.6 0 6-1.6 1.6-6 0-1.6-1.6Z" fill="currentColor"/>';
+
+/** Obrazek zakładki (kadr 200×130, treść przy prawej krawędzi). Klucz = id modułu; brak = tarcza. */
+const ART = {
+  // trzy lotki w T20
+  x01sessions: () => artTarget(140, 84, 74, ['t20']) + artDart(136, 40, -28, 1.25, 'currentColor') + artDart(141, 42, -14, 1.25, 'currentColor') + artDart(145, 39, -44, 1.25, 'currentColor'),
+  // lotka w podwójnej szesnastce
+  x01checkout: () => artTarget(172, 52, 78, ['d16']) + artDart(110.5, 96.5, -24, 1.45, 'currentColor'),
+  // lotka w locie i jej tor
+  x01profile: () => artTarget(196, 62, 58, ['t11']) + '<path d="M18 112C52 62 92 42 146 52" stroke="currentColor" stroke-opacity=".45" stroke-width="2" stroke-dasharray="2 7" stroke-linecap="round"/>' +
+    '<path d="M62 50h22M52 62h20M72 38h16" stroke="currentColor" stroke-opacity=".3" stroke-width="2" stroke-linecap="round"/>' + artDart(148, 53, 187, 1.5, 'currentColor'),
+  // robot przed tarczą
+  x01bots: () => artTarget(148, 66, 62, []) + '<g transform="translate(148 74)"><path d="M0-34v-10" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><circle cx="0" cy="-47" r="4.5" fill="currentColor"/>' +
+    '<rect x="-31" y="-34" width="62" height="48" rx="13" fill="#0f1a30" stroke="currentColor" stroke-width="3"/><circle cx="-12" cy="-13" r="6" fill="currentColor"/><circle cx="12" cy="-13" r="6" fill="currentColor"/>' +
+    '<path d="M-10 3h20" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><path d="M-37-18v14M37-18v14" stroke="currentColor" stroke-width="4" stroke-linecap="round"/><path d="M-22 48c0-18 10-26 22-26s22 8 22 26Z" fill="#0f1a30" stroke="currentColor" stroke-width="3"/></g>',
+  // punkt startu: 27
+  bobs27: () => artTarget(144, 66, 62, ['d1', 'd2', 'd3', 'd4', 'd5']) + '<circle cx="144" cy="66" r="29" fill="#0f1a30" stroke="currentColor" stroke-width="2.5"/><text x="144" y="77" text-anchor="middle" fill="currentColor" font-size="31" font-weight="800" font-family="system-ui">27</text>',
+  bobs27doubles: () => artTarget(144, 74, 72, ['d20', 'd18', 'd4', 'd6', 'd10', 'd8', 'd9', 'd12']) + artDart(167, 6.5, 24, 1.2, 'currentColor'),
+  // flaga na mecie i droga zamknięcia
+  randomcheckout: () => artTarget(178, 96, 62, ['d20']) + '<path d="M20 112c26 2 28-26 54-26s26-28 56-34" stroke="currentColor" stroke-opacity=".5" stroke-width="2.5" stroke-dasharray="1 8" stroke-linecap="round"/>' +
+    '<circle cx="20" cy="112" r="5" fill="currentColor" fill-opacity=".45"/><circle cx="74" cy="86" r="5" fill="currentColor" fill-opacity=".7"/>' +
+    '<path d="M132 58V8" stroke="#cbd5e1" stroke-width="3" stroke-linecap="round"/><path d="M133 10h38l-9 12 9 12h-38Z" fill="currentColor"/>',
+  // puchar z gałązkami
+  records: () => '<circle cx="142" cy="62" r="56" fill="currentColor" fill-opacity=".08"/><g stroke="currentColor" stroke-opacity=".4" stroke-width="2.5" stroke-linecap="round"><path d="M104 28c-16 24-14 56 10 76M180 28c16 24 14 56-10 76"/>' +
+    [0, 1, 2, 3].map((i) => '<path d="M' + (98 - i % 3) + ' ' + (44 + i * 16) + 'l-10-7M' + (186 + i % 3) + ' ' + (44 + i * 16) + 'l10-7"/>').join('') + '</g>' +
+    '<path d="M120 24h44v22a22 22 0 0 1-44 0Z" fill="currentColor"/><path d="M120 30h-13a13 13 0 0 0 16 20M164 30h13a13 13 0 0 1-16 20" stroke="currentColor" stroke-width="5"/><path d="M137 66h10v16h-10Z" fill="currentColor" fill-opacity=".75"/>' +
+    '<rect x="123" y="82" width="38" height="11" rx="3" fill="currentColor" fill-opacity=".6"/><path d="M142 31l4 8 9 1.3-6.5 6.3 1.5 8.9-8-4.200-8 4.200 1.5-8.9-6.5-6.3 9-1.3Z" fill="#0f1a30" fill-opacity=".55"/>' + artSpark(100, 14, 1) + artSpark(188, 16, 1.3) + artSpark(178, 108, 0.8),
+  // celownik i grupa lotek
+  heatmap: () => '<g stroke="currentColor" stroke-width="2"><circle cx="146" cy="56" r="44" stroke-opacity=".25"/><circle cx="146" cy="56" r="27" stroke-opacity=".45"/><path d="M146 2v24M146 86v24M92 56h24M176 56h24" stroke-opacity=".6" stroke-linecap="round"/></g>' +
+    [[146, 55, 4], [139, 50, 3.2], [152, 61, 3.2], [150, 48, 3], [137, 61, 2.8], [158, 53, 2.6], [143, 69, 2.4], [128, 53, 2.2], [160, 70, 2.2], [149, 36, 2]].map(([x, y, r], i) => '<circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="currentColor" fill-opacity="' + (1 - i * 0.07).toFixed(2) + '"/>').join(''),
+  // płomień serii na kartce kalendarza
+  activity: () => '<g transform="translate(92 14)"><rect x="0" y="8" width="96" height="92" rx="12" fill="currentColor" fill-opacity=".09" stroke="currentColor" stroke-opacity=".35" stroke-width="2"/><path d="M0 32h96" stroke="currentColor" stroke-opacity=".35" stroke-width="2"/><path d="M24 0v16M72 0v16" stroke="currentColor" stroke-opacity=".6" stroke-width="4" stroke-linecap="round"/>' +
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].map((i) => '<rect x="' + (10 + (i % 5) * 16) + '" y="' + (42 + Math.floor(i / 5) * 17) + '" width="12" height="12" rx="3" fill="currentColor" fill-opacity="' + [0.12, 0.3, 0.12, 0.5, 0.3, 0.12, 0.5, 0.3, 0.7, 0.12, 0.5, 0.7, 0.85, 0.85, 1][i] + '"/>').join('') + '</g>',
+};
+
+/** Ilustracja modułu jako SVG w tle karty (cls: „ads-deco” w karcie, „ads-empty-art” przy braku danych). */
+const artFor = (id, cls) => '<svg class="ads-i ' + cls + '" viewBox="0 0 200 130" fill="none" aria-hidden="true">' + (ART[id] || ART.x01sessions)() + '</svg>';
+
 // ===== src/core/widgets.js =====
 // ---------------------------------------------------------------------------
 // core/widgets.js – małe kawałki HTML wspólne dla modułów
@@ -1079,8 +1164,11 @@ function uiDelta(d, digits, lowerBetter) {
 const uiBox = (inner) => '<div style="margin:10px 0;padding-top:8px;border-top:1px solid #333">' + inner + '</div>';
 const uiBig = (v, label, color) => '<div style="font-size:26px;font-weight:700;color:' + (color || '#22c55e') + '">' + v + '</div><div style="color:#9ca3af;font-size:12px">' + label + '</div>';
 
-/** Cienki pasek 0–100% pod liczbą w komórce tabeli (kolor: < 30% czerwony, ≥ 60% zielony). */
-const uiMeter = (r) => (r == null || isNaN(r) ? '' : '<span class="ads-meter"><i style="width:' + Math.max(0, Math.min(100, r * 100)).toFixed(1) + '%;background:' + (r >= 0.6 ? '#22c55e' : r < 0.3 ? '#f87171' : '#3b82f6') + '"></i></span>');
+/** Cienki pasek 0–100% pod liczbą w komórce tabeli (kolor: color albo: < 30% czerwony, ≥ 60% zielony). */
+const uiMeter = (r, color) => (r == null || isNaN(r) ? '' : '<span class="ads-meter"><i style="width:' + Math.max(0, Math.min(100, r * 100)).toFixed(1) + '%;background:' + (color ? color : r >= 0.6 ? '#22c55e' : r < 0.3 ? '#f87171' : '#3b82f6') + '"></i></span>');
+
+/** Okrągły znaczek z ikoną przy wierszu listy; kind: good / warn / info / bad. */
+const uiBadge = (ic, kind) => '<span class="ads-badge ' + kind + '">' + icon(ic, 14) + '</span>';
 
 /**
  * Pasek rozkładu (części sumują się do n): parts = [{ label, v, color }]. Po najechaniu: % i liczba.
@@ -1091,7 +1179,7 @@ const uiLegend = (parts, n) => '<div class="ads-legend">' + parts.map((p) => '<s
 
 /**
  * Karta z tytułem i ikoną (głównie układ pełnego ekranu). span: '' | 'ads-span2' (2 kolumny) | 'ads-span' (cała szerokość);
- * w okienku span nie ma znaczenia. Ikona z ICONS (theme.js).
+ * w okienku span nie ma znaczenia. Dopisek 'ads-later' = w okienku karta domyślnie zwinięta (szczegóły na później). Ikona z ICONS (theme.js).
  */
 const uiCard = (title, ic, inner, span) => '<div' + (span ? ' class="' + span + '"' : '') + ' style="margin:10px 0;padding-top:8px;border-top:1px solid #333">' +
   (title ? '<div class="ads-cardt">' + icon(ic, 18) + esc(title) + '</div>' : '') + inner + '</div>';
@@ -1126,76 +1214,97 @@ const ICONS = {
   eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/>',
   expand: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
   shrink: '<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>',
+  bulb: '<path d="M12 3a6 6 0 0 0-3.5 10.9V17h7v-3.1A6 6 0 0 0 12 3ZM9.5 20.5h5"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  warn: '<path d="M12 4.5 21 20H3L12 4.5ZM12 10.5v4M12 17.2h.01"/>',
+  play: '<path d="M8 5.5v13l10-6.5-10-6.5Z"/>',
+  next: '<path d="M5 12h13M13 7l5 5-5 5"/>',
+  bot: '<rect x="4.5" y="8" width="15" height="11" rx="3"/><path d="M12 8V4M9 13h.01M15 13h.01M9.5 16h5M2.5 12v3M21.5 12v3"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c.8-4 3.8-6 7.5-6s6.7 2 7.5 6"/>',
   trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>',
 };
 
 /** Ikona SVG (kolor = kolor tekstu). */
-const icon = (k, size) => '<svg class="ads-i" width="' + (size || 18) + '" height="' + (size || 18) + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ICONS[k] || ICONS.other) + '</svg>';
+const icon = (k, size) => '<svg class="ads-i ads-k-' + k + '" width="' + (size || 18) + '" height="' + (size || 18) + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ICONS[k] || ICONS.other) + '</svg>';
 
-/** Grupy głównej nawigacji; moduł wskazuje swoją przez `group` (brak = „Inne”). */
+/**
+ * Grupy głównej nawigacji; moduł wskazuje swoją przez `group` (brak = „Inne”).
+ * color = kolor zakładki (--ac: ikony, główna liczba, ilustracja), sec = podpis części menu na pełnym ekranie.
+ * Zielony i czerwony są zarezerwowane dla „lepiej / gorzej”.
+ */
 const UI_GROUPS = [
-  { id: 'coach', name: 'Trener' },
-  { id: 'x01', name: 'X01' },
-  { id: 'bobs', name: "Bob's 27" },
-  { id: 'rc', name: 'Checkout' },
-  { id: 'rec', name: 'Rekordy' },
-  { id: 'map', name: 'Mapa' },
-  { id: 'act', name: 'Aktywność' },
-  { id: 'other', name: 'Inne' },
+  { id: 'coach', name: 'Trener', color: '#a78bfa' },
+  { id: 'x01', name: 'X01', color: '#60a5fa', sec: 'Gra' },
+  { id: 'bobs', name: "Bob's 27", color: '#22d3ee', sec: 'Gra' },
+  { id: 'rc', name: 'Checkout', color: '#fb923c', sec: 'Gra' },
+  { id: 'rec', name: 'Rekordy', color: '#fbbf24', sec: 'Przegląd' },
+  { id: 'map', name: 'Mapa', color: '#f472b6', sec: 'Przegląd' },
+  { id: 'act', name: 'Aktywność', color: '#2dd4bf', sec: 'Przegląd' },
+  { id: 'other', name: 'Inne', color: '#94a3b8' },
 ];
 
 const UI_CSS = `
 #adstats-btn{position:fixed;right:16px;bottom:16px;z-index:99999;display:flex;align-items:center;gap:8px;padding:9px 14px;border-radius:999px;border:1px solid #3b82f6;background:#0b1530;color:#fff;font:600 13px system-ui;cursor:pointer;box-shadow:0 4px 16px rgba(0,0,0,.4)}
 #adstats-btn:hover{background:#13224a}
 #adstats-btn .ads-i{color:#60a5fa}
-#adstats-panel{display:flex;position:fixed;right:16px;bottom:64px;z-index:99999;box-sizing:border-box;width:min(440px,calc(100vw - 24px));height:min(720px,calc(100vh - 88px));flex-direction:column;overflow:hidden;border-radius:16px;border:1px solid #273449;background:#0f1626;color:#e5e7eb;font:13px/1.5 system-ui;box-shadow:0 12px 40px rgba(0,0,0,.6);text-align:left}
+#adstats-panel{--ac:#60a5fa;display:flex;position:fixed;right:16px;bottom:64px;z-index:99999;box-sizing:border-box;width:min(440px,calc(100vw - 24px));height:min(720px,calc(100vh - 88px));flex-direction:column;overflow:hidden;border-radius:16px;border:1px solid #273449;background:#0f1626;color:#e5e7eb;font:13px/1.5 system-ui;box-shadow:0 12px 40px rgba(0,0,0,.6);text-align:left}
 #adstats-panel *{box-sizing:border-box}
 #adstats-panel button{font-family:inherit;line-height:1.3;cursor:pointer}
 #adstats-panel :focus-visible,#adstats-btn:focus-visible{outline:2px solid #60a5fa;outline-offset:1px}
 #adstats-panel .ads-i{flex:none;display:block}
-.ads-head{display:flex;align-items:center;gap:6px;padding:12px 12px 10px 16px;background:#131d33}
+.ads-head{display:flex;align-items:center;gap:6px;padding:10px 10px 8px 16px;background:#131d33}
 .ads-title{display:flex;align-items:center;gap:8px;flex:1;font-size:15px;font-weight:700;white-space:nowrap}
-.ads-title .ads-i{color:#60a5fa}
+.ads-title .ads-i{color:var(--ac);transition:color .2s}
 .ads-hb{display:flex;align-items:center;gap:6px;padding:6px 9px;border-radius:8px;border:1px solid transparent;background:none;color:#cbd5e1;font-size:12px}
 .ads-hb:hover{background:#1e2b47;color:#fff}
 .ads-hb.on{background:#1d3a6e;color:#fff}
 .ads-hb:disabled{opacity:.6;cursor:default}
 .ads-hb.spin .ads-i{animation:ads-spin 1s linear infinite}
 @keyframes ads-spin{to{transform:rotate(360deg)}}
-#adstats-tabs{background:#131d33;border-bottom:1px solid #273449;padding:0 10px 10px}
-.ads-groups{display:flex;gap:4px}
-.ads-group{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 2px;border:1px solid transparent;border-radius:10px;background:none;color:#94a3b8;font-size:11px;font-weight:600;white-space:nowrap}
-.ads-group:hover{background:#1e2b47;color:#fff}
-.ads-group.on{background:#1d3a6e;border-color:#3b82f6;color:#fff}
-.ads-group.on .ads-i{color:#93c5fd}
-.ads-subs{display:flex;gap:2px;margin-top:8px;padding:3px;border-radius:9px;background:#0b1220}
-.ads-sub{flex:1;padding:6px 4px;border:0;border-radius:7px;background:none;color:#94a3b8;font-size:12px;white-space:nowrap}
+#adstats-panel:not(.ads-full) .ads-hb .t{display:none}
+#adstats-tabs{position:relative;background:#131d33;border-bottom:1px solid #273449;padding:0 8px}
+.ads-groups{display:flex;gap:2px}
+.ads-gsec,.ads-mark{display:none!important}
+.ads-group{--gc:#94a3b8;position:relative;flex:1 1 auto;min-width:0;display:flex;flex-direction:column;align-items:center;gap:3px;padding:7px 2px 9px;border:0;border-radius:9px 9px 0 0;background:none;color:#94a3b8;font-size:11px;font-weight:600;white-space:nowrap}
+.ads-group .ads-i{color:var(--gc);opacity:.75;transition:opacity .15s}
+.ads-group:hover{color:#fff}
+.ads-group:hover .ads-i,.ads-group.on .ads-i{opacity:1}
+.ads-group.on{color:#fff;background:linear-gradient(to top,color-mix(in srgb,var(--gc) 20%,transparent),transparent)}
+.ads-group.on::after{content:"";position:absolute;left:6px;right:6px;bottom:0;height:3px;border-radius:3px 3px 0 0;background:var(--gc)}
+.ads-subs{display:flex;gap:4px;margin:0 -8px;padding:7px 10px;border-top:1px solid #273449;background:#101a2e}
+.ads-sub{flex:1 1 auto;padding:5px 8px;border:0;border-radius:999px;background:none;color:#94a3b8;font-size:12px;white-space:nowrap}
 .ads-sub:hover{color:#fff}
-.ads-sub.on{background:#273449;color:#fff;font-weight:600}
+.ads-sub.on{background:color-mix(in srgb,var(--ac) 20%,transparent);color:#fff;font-weight:600}
 #adstats-status{padding:9px 16px;font-size:12px;background:#1a2338;border-bottom:1px solid #273449}
 .ads-strow{display:flex;align-items:center;gap:10px}
 .ads-strow span{flex:1}
 .ads-bar{height:4px;margin-top:7px;border-radius:2px;background:#0b1220;overflow:hidden}
 .ads-bar i{display:block;height:100%;background:#3b82f6}
-#adstats-body{flex:1;min-height:0;overflow:auto;scrollbar-gutter:stable;overscroll-behavior:contain;color-scheme:dark;scrollbar-width:thin;scrollbar-color:#334766 transparent;padding:12px 14px 16px}
+#adstats-body{flex:1;min-height:0;overflow:auto;scrollbar-gutter:stable;overscroll-behavior:contain;color-scheme:dark;scrollbar-width:thin;scrollbar-color:#334766 transparent;padding:12px 14px 16px;background:radial-gradient(520px 260px at 100% 0,color-mix(in srgb,var(--ac) 9%,transparent),transparent)}
 #adstats-body.busy{opacity:.5}
 #adstats-panel .ads-card{margin:0 0 10px;padding:13px 14px;border:1px solid #222e45;border-radius:12px;background:#141d30}
 #adstats-panel .ads-card:last-child{margin-bottom:0}
 .ads-cardh{margin-bottom:6px;color:#94a3b8;font-size:12px;font-weight:600}
 .ads-cardt{display:flex;align-items:center;gap:8px;margin-bottom:8px;font-size:14px;font-weight:600}
-.ads-cardt .ads-i{color:#60a5fa}
-.ads-tiles{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
-.ads-tile{flex:1 1 112px;padding:8px 10px;border-radius:9px;background:#0b1220}
+.ads-cardt .ads-i{color:var(--ac)}
+/* główna karta zakładki: kolor grupy, duża liczba i ilustracja w tle */
+#adstats-panel .ads-herocard{position:relative;isolation:isolate;overflow:hidden;border-color:color-mix(in srgb,var(--ac) 32%,#222e45);background:linear-gradient(160deg,color-mix(in srgb,var(--ac) 17%,#141d30),#141d30 62%)}
+#adstats-panel .ads-deco{position:absolute;z-index:-1;top:0;right:0;width:160px;height:104px;color:var(--ac);opacity:.62;pointer-events:none;-webkit-mask-image:linear-gradient(100deg,transparent 12%,#000 62%),linear-gradient(#000 58%,transparent 96%);mask-image:linear-gradient(100deg,transparent 12%,#000 62%),linear-gradient(#000 58%,transparent 96%);-webkit-mask-composite:source-in;mask-composite:intersect}
+#adstats-body .ads-big{color:var(--ac);font-size:36px!important;font-weight:800!important;line-height:1.15;letter-spacing:-.02em}
+#adstats-body .ads-big+div{max-width:62%;min-height:34px;margin-bottom:16px;color:#cbd5e1!important;line-height:1.4;text-wrap:balance}
+.ads-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(92px,1fr));gap:12px 10px;margin:14px 0 10px}
+.ads-tile{padding:0 0 0 10px;border-left:2px solid #2b3b58}
+.ads-herocard .ads-tile{border-left-color:color-mix(in srgb,var(--ac) 45%,transparent)}
 .ads-tile .l{color:#94a3b8;font-size:11px;line-height:1.3}
-.ads-tile .v{font-size:17px;font-weight:700}
+.ads-tile .v{font-size:18px;font-weight:700}
 .ads-tile .e{color:#94a3b8;font-size:11px;line-height:1.35}
 .ads-empty{padding:36px 20px;text-align:center;color:#94a3b8}
-.ads-empty .ads-i{margin:0 auto 10px;color:#475569}
+#adstats-panel .ads-empty-art{width:200px;height:130px;margin:0 auto 14px;color:var(--ac);opacity:.7}
 #adstats-body svg.ads-fit{display:block;width:100%;height:auto;max-width:400px;margin:10px auto 6px!important}
 #adstats-panel .ads-opts{display:flex!important;flex-wrap:wrap;gap:2px!important;width:fit-content;max-width:100%;margin:0 0 8px!important;padding:3px;border-radius:9px;background:#0b1220;border:1px solid #222e45}
 #adstats-panel .ads-tab{padding:5px 10px;border:0;border-radius:7px;background:none;color:#94a3b8;font-size:12px}
 #adstats-panel .ads-tab:hover{color:#fff}
-#adstats-panel .ads-tab.on{background:#1d3a6e;color:#fff;font-weight:600}
+#adstats-panel .ads-tab.on{background:color-mix(in srgb,var(--ac) 26%,transparent);color:#fff;font-weight:600}
 #adstats-panel .ads-btn{display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border:1px solid #334766;border-radius:8px;background:#1e2b47;color:#fff;font-size:12px;font-weight:600;white-space:nowrap;cursor:pointer}
 #adstats-panel .ads-btn:hover:not(:disabled){background:#28395c}
 #adstats-panel .ads-btn.primary{border-color:#3b82f6;background:#2563eb}
@@ -1215,7 +1324,8 @@ const UI_CSS = `
 #adstats-panel table{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}
 #adstats-panel td,#adstats-panel th{padding:5px 6px;text-align:right;border:0}
 #adstats-panel th{color:#94a3b8;font-weight:500;font-size:11px;border-bottom:1px solid #273449}
-#adstats-panel tr:nth-child(odd) td{background:#182339}
+#adstats-panel td{border-top:1px solid #1e2a42}
+#adstats-panel tr:nth-child(2) td{border-top:0}
 #adstats-panel td:first-child,#adstats-panel th:first-child{text-align:left}
 #adstats-panel summary{cursor:pointer;list-style-position:inside}
 #adstats-panel td small,#adstats-panel th small{display:block;color:#94a3b8;font-size:10.5px;font-weight:400;line-height:1.25}
@@ -1235,8 +1345,28 @@ const UI_CSS = `
 .ads-cardh+.ads-step,.ads-cardh+.ads-note-row,summary+.ads-step,summary+.ads-note-row{border-top:0;padding-top:2px}
 .ads-step>div,.ads-note-row>div{flex:1;min-width:0}
 .ads-step small,.ads-note-row small{display:block;margin-top:2px;color:#94a3b8;font-size:11.5px;line-height:1.45}
-.ads-stepn{flex:none;display:flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;background:#1d3a6e;color:#bfdbfe;font-size:12px;font-weight:700}
-.ads-note-row>span{flex:none;width:22px;text-align:center}
+.ads-stepn{position:relative;flex:none;display:flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;background:color-mix(in srgb,var(--ac) 26%,transparent);color:#fff;font-size:12px;font-weight:700}
+.ads-badge{flex:none;display:flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:8px;background:#1e2b47;color:#93c5fd}
+.ads-badge.good{background:#12352a;color:#4ade80}
+.ads-badge.warn{background:#3a2a12;color:#fbbf24}
+.ads-eyebrow{display:flex;align-items:center;gap:6px;color:var(--ac);font-size:11px;font-weight:700;letter-spacing:.05em}
+.ads-eyebrow.ads-is-tip{color:#fbbf24}
+#adstats-panel .ads-card:has(>.ads-is-goal){border-color:color-mix(in srgb,var(--ac) 40%,#222e45);background:linear-gradient(135deg,color-mix(in srgb,var(--ac) 13%,#141d30),#141d30 60%)}
+#adstats-panel .ads-card:has(>.ads-is-tip){border-color:#3f3823;background:linear-gradient(135deg,#2a2519,#141d30 60%)}
+.ads-step small.ads-hint{display:flex;gap:5px;align-items:flex-start;color:#cbd5e1}
+.ads-hint .ads-i{margin-top:2px;color:var(--ac)}
+.ads-route{display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin-top:10px;color:#94a3b8;font-size:12px}
+.ads-route span{margin-right:3px}
+.ads-route b{padding:2px 8px;border-radius:6px;background:#0b1220;color:#e5e7eb}
+.ads-route .n{margin-right:3px;background:#fbbf24;color:#1c1503}
+.ads-medals{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:4px 0 12px}
+.ads-medal{display:flex;flex-direction:column;align-items:center;padding:12px 6px 10px;border:1px solid #4a3d1c;border-radius:12px;background:radial-gradient(circle at 50% 0,#4a3a14,#1b2030 75%);text-align:center}
+#adstats-panel .ads-medal .ads-i{color:#fbbf24}
+.ads-medal b{margin:3px 0 1px;color:#fde68a;font-size:21px;font-weight:800;line-height:1.2}
+.ads-medal span{font-size:11px;line-height:1.3}
+.ads-medal small{margin-top:auto;padding-top:4px;color:#94a3b8;font-size:10.5px;line-height:1.35}
+.ads-rank{display:inline-flex;align-items:center;justify-content:center;width:19px;height:19px;margin-right:8px;border-radius:50%;background:#1e2b47;color:#94a3b8;font-size:10.5px;font-weight:700}
+.ads-rank.r1{background:#fbbf24;color:#1c1503}.ads-rank.r2{background:#cbd5e1;color:#1e293b}.ads-rank.r3{background:#c2793f;color:#1f1006}
 .ads-hello{display:flex;gap:14px;align-items:center}
 .ads-hello>div{flex:1;min-width:0}
 .ads-hello>.ads-hello-side{flex:0 1 300px;display:flex;flex-direction:column;align-items:flex-end;gap:6px;text-align:right}
@@ -1263,14 +1393,25 @@ const UI_CSS = `
 #adstats-body svg path[data-tip]:hover,#adstats-body svg rect[data-tip]:hover{filter:brightness(1.35);stroke:#fff;stroke-width:1.5}
 #adstats-body svg.ads-chart circle{transition:r .15s,stroke-width .15s}
 #adstats-body svg.ads-chart circle.ads-hot{r:6.5;stroke:#fff;stroke-width:2}
+#adstats-body svg.ads-dense circle[r="3"]:not(.ads-hot){r:1.7;stroke:none}
+#adstats-body svg.ads-dense polyline:first-of-type{opacity:.5}
 #adstats-body svg .ads-guide{stroke:#64748b;stroke-dasharray:3 3;pointer-events:none}
 #adstats-panel tr td{transition:background .12s}
 #adstats-panel tr:hover td{background:#22304d}
-#adstats-panel tr[data-tip]:hover td:first-child{box-shadow:inset 3px 0 0 #3b82f6}
+#adstats-panel tr[data-tip]:hover td:first-child{box-shadow:inset 3px 0 0 var(--ac)}
 #adstats-body div[data-tip]:hover>span:not(:first-child),.ads-stack i:hover{filter:brightness(1.3)}
 .ads-stack i{transition:filter .12s}
-#adstats-panel .ads-matches tr td{background:none}
-#adstats-panel .ads-matches .ads-mday td{padding-top:9px;border-top:1px solid #273449;background:#1a2740}
+#adstats-panel .ads-matches tr td{border-top:0}
+#adstats-panel .ads-matches .ads-mday td{padding-top:12px;border-top:1px solid #273449;color:#cbd5e1}
+#adstats-panel .ads-matches tr:nth-child(2) td{padding-top:7px;border-top:0}
+#adstats-panel .ads-matches .ads-match td{background:#182339;border-top:2px solid #141d30}
+#adstats-panel .ads-matches .ads-match td:first-child{border-radius:3px 0 0 3px}
+#adstats-panel .ads-matches .ads-match td:last-child{border-radius:0 8px 8px 0}
+#adstats-panel .ads-match.won td:first-child{box-shadow:inset 3px 0 0 #22c55e}
+#adstats-panel .ads-match.lost td:first-child{box-shadow:inset 3px 0 0 #f87171}
+#adstats-panel .ads-rival{display:inline-flex;align-items:center;gap:5px}
+#adstats-panel small.ads-rival{display:flex}
+#adstats-panel .ads-mbtn .ads-rival .ads-i,#adstats-panel .ads-rival .ads-i{color:#64748b;transform:none}
 #adstats-panel .ads-matches .ads-match{cursor:pointer}
 #adstats-panel .ads-matches .ads-match:hover td{background:#22304d}
 #adstats-panel .ads-matches .ads-mlegs>td{padding:2px 0 10px 20px}
@@ -1285,14 +1426,14 @@ const UI_CSS = `
 .ads-fold>summary::-webkit-details-marker{display:none}
 .ads-fold>summary .t{flex:1}
 .ads-fold>summary .n{padding:1px 7px;border-radius:999px;background:#0b1220;color:#94a3b8;font-size:11px;font-weight:600}
-.ads-fold>summary .ads-i{color:#94a3b8;transition:transform .15s}
+.ads-fold>summary .ads-k-chev{color:#94a3b8;transition:transform .15s}
+.ads-fold>summary.ads-cardt{color:#e5e7eb}
 .ads-fold[open]>summary{margin-bottom:6px}
-.ads-fold[open]>summary .ads-i{transform:rotate(180deg)}
-.ads-fold>summary:hover,.ads-fold>summary:hover .ads-i{color:#fff}
+.ads-fold[open]>summary .ads-k-chev{transform:rotate(180deg)}
+.ads-fold>summary:hover,.ads-fold>summary:hover .ads-k-chev{color:#fff}
 .ads-toast{position:fixed;right:16px;bottom:64px;z-index:100000;box-sizing:border-box;width:min(340px,calc(100vw - 24px));padding:14px 16px;border-radius:14px;background:#131d33;border:1px solid #3b82f6;color:#e5e7eb;font:13px/1.5 system-ui;box-shadow:0 12px 40px rgba(0,0,0,.6)}
 .ads-toast button{border:0;background:none;color:#cbd5e1;font:600 12px system-ui;cursor:pointer;padding:4px}
 .ads-toast .ads-i{display:block}
-#adstats-panel:not(.ads-full) #adstats-full .t{display:none}
 @media (max-width:430px){.ads-hb .t{display:none}.ads-group{font-size:10px}}
 /* --- pełny ekran: menu z boku, karty w kolumnach (1–3 zależnie od szerokości) --- */
 #adstats-panel.ads-full{display:grid;top:16px;left:16px;right:16px;bottom:16px;width:auto;height:auto;max-width:1560px;margin:0 auto;z-index:100000;font-size:14px;
@@ -1300,16 +1441,22 @@ const UI_CSS = `
 #adstats-panel.ads-full[style*="none"]{display:none}
 .ads-full .ads-head{grid-area:head;padding:14px 16px 14px 20px;border-bottom:1px solid #273449}
 .ads-full .ads-title{font-size:17px}
-.ads-full #adstats-tabs{grid-area:tabs;overflow:auto;padding:14px 10px;border-bottom:0;border-right:1px solid #273449}
+.ads-full #adstats-tabs{grid-area:tabs;display:flex;flex-direction:column;overflow:hidden auto;padding:14px 10px 0;border-bottom:0;border-right:1px solid #273449}
 .ads-full #adstats-status{grid-area:status;padding:10px 24px}
 .ads-full #adstats-body{grid-area:body;padding:20px 24px 28px}
 .ads-full .ads-cols{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:18px;align-items:stretch;grid-auto-flow:row dense}
 .ads-full .ads-cols>*{min-width:0}
 .ads-full .ads-groups{flex-direction:column;gap:2px}
-.ads-full .ads-group{flex:none;flex-direction:row;justify-content:flex-start;gap:12px;padding:10px 12px;font-size:13.5px}
+.ads-full .ads-gsec{display:block!important;margin:14px 12px 4px;color:#64748b;font-size:11px;font-weight:600}
+.ads-full .ads-gsec[hidden]{display:none!important}
+.ads-full .ads-mark{display:block!important;flex:0 1 auto;min-height:0;width:230px;margin:auto 0 -70px -62px;color:var(--ac);opacity:.3;pointer-events:none;transition:color .2s}
+.ads-full .ads-group{border-radius:10px;flex:none;flex-direction:row;justify-content:flex-start;gap:12px;padding:10px 12px;font-size:13.5px}
 .ads-full .ads-group .ads-i{width:20px;height:20px}
-.ads-full .ads-subs{flex-direction:column;gap:1px;margin:2px 0 8px 32px;padding:0;background:none}
-.ads-full .ads-sub{flex:none;text-align:left;padding:7px 12px;font-size:13px}
+.ads-full .ads-group:hover{background:#1a2742}
+.ads-full .ads-group.on{background:linear-gradient(to right,color-mix(in srgb,var(--gc) 24%,transparent),transparent)}
+.ads-full .ads-group.on::after{left:0;right:auto;top:8px;bottom:8px;width:3px;height:auto;border-radius:3px}
+.ads-full .ads-subs{flex-direction:column;gap:1px;margin:2px 0 8px 21px;padding:0 0 0 10px;border-top:0;border-left:1px solid #2b3b58;background:none}
+.ads-full .ads-sub{flex:none;text-align:left;padding:7px 12px;border-radius:8px;font-size:13px}
 #adstats-panel.ads-full .ads-card{margin:0;padding:16px 18px}
 .ads-full .ads-toolbar,.ads-full .ads-ctx,.ads-full .ads-empty,.ads-full .ads-span,.ads-full #adstats-welcome{grid-column:1/-1}
 .ads-full .ads-toolbar,.ads-full .ads-ctx{margin:0!important}
@@ -1318,7 +1465,9 @@ const UI_CSS = `
 .ads-full #adstats-welcome,#adstats-panel.ads-full .ads-card:has(.ads-intro){justify-self:center;width:100%;max-width:620px}
 .ads-full:has(#adstats-welcome){grid-template-columns:0 minmax(0,1fr)}
 .ads-full table{font-size:13px}
-.ads-full .ads-tile .v{font-size:19px}
+.ads-full .ads-tile .v{font-size:20px}
+.ads-full #adstats-body .ads-big{font-size:42px!important}
+#adstats-panel.ads-full .ads-deco{width:200px;height:130px}
 .ads-full .ads-tile .l{font-size:12px}
 .ads-full #adstats-body svg.ads-fit{max-width:100%}
 .ads-full #adstats-body svg.ads-board{max-width:520px}
@@ -1328,18 +1477,21 @@ const UI_CSS = `
 @media (max-width:1305px){.ads-full .ads-span2{grid-column:auto}} /* 2 kolumny: karta „na 2” obok poprzedniej, bez dziury */
 @media (max-width:760px){
   #adstats-panel.ads-full{top:0;left:0;right:0;bottom:0;border-radius:0;grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto auto minmax(0,1fr);grid-template-areas:"head" "tabs" "status" "body"}
-  .ads-full #adstats-tabs{border-right:0;border-bottom:1px solid #273449;padding:0 10px 10px}
+  .ads-full #adstats-tabs{display:block;border-right:0;border-bottom:1px solid #273449;padding:0 8px;overflow:hidden}
+  .ads-full .ads-gsec,.ads-full .ads-mark{display:none!important}
   .ads-full .ads-groups{flex-direction:row}
-  .ads-full .ads-group{flex:1;flex-direction:column;gap:4px;padding:8px 2px;font-size:11px}
-  .ads-full .ads-subs{flex-direction:row;margin:8px 0 0;padding:3px;background:#0b1220}
+  .ads-full .ads-group{flex:1 1 auto;flex-direction:column;justify-content:center;gap:3px;padding:7px 2px 9px;font-size:11px}
+  .ads-full .ads-group.on::after{left:6px;right:6px;top:auto;bottom:0;width:auto;height:3px}
+  .ads-full .ads-subs{flex-direction:row;margin:0 -8px;padding:7px 10px;border-left:0;border-top:1px solid #273449;background:#101a2e}
   .ads-full .ads-sub{flex:1;text-align:center}
   .ads-full #adstats-body{padding:12px 14px 16px}
 }
+${UI_GROUPS.map((g) => '#adstats-panel[data-g=' + g.id + ']{--ac:' + g.color + '}.ads-group[data-group=' + g.id + ']{--gc:' + g.color + '}#adstats-panel[data-g=rec] .ads-cardt .ads-k-' + g.id + '{color:' + g.color + '}').join('\n')}
 @media (prefers-reduced-motion:reduce){.ads-hb.spin .ads-i{animation:none}}
 `;
 
 /** Układa HTML modułu: sekcje → karty, linie „Etykieta: wartość” → kafelki, wykresy → na szerokość panelu. */
-function uiPolish(root) {
+function uiPolish(root, id) {
   uiTipHide(); // nowa treść – stary dymek znika
   const isSection = (n) => n.nodeType === 1 && /border-top:\s*1px solid/.test(n.getAttribute('style') || '');
   const isBar = (n) => n.nodeType === 1 && n.classList.contains('ads-opts');
@@ -1357,7 +1509,7 @@ function uiPolish(root) {
     bar = null;
     if (isSection(n)) {
       const header = /margin-top/.test(n.getAttribute('style')); // nagłówek listy; sama treść jest dalej
-      const span = ['ads-span', 'ads-span2'].filter((k) => n.classList.contains(k)); // pełny ekran: karta na 2 kolumny / całą szerokość
+      const span = ['ads-span', 'ads-span2', 'ads-later'].filter((k) => n.classList.contains(k)); // pełny ekran: karta na 2 kolumny / całą szerokość
       strip(n);
       const c = card();
       for (const k of span) c.classList.add(k);
@@ -1377,7 +1529,9 @@ function uiPolish(root) {
   while (root.firstChild) cols.appendChild(root.firstChild);
   root.appendChild(cols);
   for (const c of root.querySelectorAll('.ads-card')) uiTiles(c);
+  uiHero(root, id);
   uiTips(root);
+  uiCharts(root);
   for (const s of root.querySelectorAll('svg:not(.ads-i)')) {
     const w = parseFloat(s.getAttribute('width')), h = parseFloat(s.getAttribute('height'));
     if (w && h && !s.hasAttribute('viewBox')) s.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
@@ -1388,11 +1542,12 @@ function uiPolish(root) {
 /**
  * Karta z nagłówkiem listy („Ostatnie legi:”, „Per double…:”) → zwijana sekcja <details>.
  * W nagłówku liczba pozycji i strzałka. Listy historii („Ostatnie …”) rosną z czasem, więc są
- * domyślnie zwinięte; pozostałe rozwinięte. Wybór użytkownika zapamiętany (adstats-ui-v1, fold).
+ * domyślnie zwinięte (tak samo dodatkowe wnioski trenera); pozostałe rozwinięte. Wybór użytkownika zapamiętany (adstats-ui-v1, fold).
  */
 function uiFold(c) {
   const h = c.firstElementChild;
-  if (!h || h.className !== 'ads-cardh') return;
+  const later = c.classList.contains('ads-later'); // karta ze szczegółami: zwijana tylko w okienku
+  if (!h || !(h.className === 'ads-cardh' || (later && h.className === 'ads-cardt' && !uiIsWide()))) return;
   const label = h.textContent.trim().replace(/:\s*$/, '');
   const rows = c.querySelectorAll('tr td:first-child').length || c.children.length - 1;
   // osobno dla okienka i pełnego ekranu (na pełnym ekranie domyślnie wszystko rozwinięte)
@@ -1400,15 +1555,43 @@ function uiFold(c) {
   const saved = (uiPrefs().fold || {})[key];
   const d = document.createElement('details');
   d.className = 'ads-card ads-fold' + ['ads-span', 'ads-span2'].filter((k) => c.classList.contains(k)).map((k) => ' ' + k).join('');
-  d.open = saved != null ? saved : uiIsWide() || !/^Ostatni/.test(label); // pełny ekran: miejsca dość, wszystko rozwinięte
+  d.open = saved != null ? saved : uiIsWide() || !(later || /^(Ostatni|Co jeszcze)/.test(label)); // pełny ekran: miejsca dość, wszystko rozwinięte
   const s = document.createElement('summary');
-  s.className = 'ads-cardh';
-  s.innerHTML = '<span class="t">' + esc(label) + '</span>' + (rows > 0 ? '<span class="n">' + rows + '</span>' : '') + icon('chev', 16);
+  s.className = h.className;
+  const ic = h.querySelector('.ads-i');
+  s.innerHTML = (ic ? ic.outerHTML : '') + '<span class="t">' + esc(label) + '</span>' + (rows > 0 ? '<span class="n">' + rows + '</span>' : '') + icon('chev', 16);
   d.appendChild(s);
   h.remove();
   while (c.firstChild) d.appendChild(c.firstChild);
   c.replaceWith(d);
   d.addEventListener('toggle', () => { const p = uiPrefs(); p.fold = Object.assign({}, p.fold, { [key]: d.open }); uiSavePrefs(p); });
+}
+
+/** Duże liczby (uiBig) dostają kolor zakładki; pierwsza karta z taką liczbą – tło i ilustrację modułu (art.js). */
+function uiHero(root, id) {
+  let hero = null;
+  for (const n of root.querySelectorAll('div[style*="font-size:26px"]')) {
+    n.classList.add('ads-big');
+    if (/color:\s*#22c55e/.test(n.getAttribute('style'))) n.style.color = ''; // domyślna zieleń = kolor zakładki; inne kolory mają znaczenie
+    if (!hero) hero = n.closest('.ads-card');
+  }
+  if (!hero && id === 'coach') hero = (root.querySelector('.ads-hello') || root).closest('.ads-card');
+  if (!hero) return;
+  hero.classList.add('ads-herocard');
+  if (id !== 'coach') hero.insertAdjacentHTML('beforeend', artFor(id, 'ads-deco')); // trener ma własny obrazek
+}
+
+/** Wykres liniowy: wypełnienie pod linią, a przy wielu punktach mniejsze kropki. Zawsze przed skalowaniem svg. */
+let uiGradN = 0;
+function uiCharts(root) {
+  for (const svg of root.querySelectorAll('svg.ads-chart')) {
+    const line = svg.querySelector('polyline'), pts = (line.getAttribute('points') || '').trim().split(/\s+/);
+    if (pts.length < 2) continue;
+    if (pts.length > 40) svg.classList.add('ads-dense');
+    const y = parseFloat(svg.getAttribute('height')) - 18, x = (p) => p.split(',')[0], gid = 'ads-grad-' + ++uiGradN;
+    line.insertAdjacentHTML('beforebegin', '<defs><linearGradient id="' + gid + '" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="' + COLORS.blue + '" stop-opacity=".32"/><stop offset="1" stop-color="' + COLORS.blue + '" stop-opacity="0"/></linearGradient></defs>' +
+      '<polygon points="' + x(pts[0]) + ',' + y + ' ' + pts.join(' ') + ' ' + x(pts[pts.length - 1]) + ',' + y + '" fill="url(#' + gid + ')"/>');
+  }
 }
 
 /** W karcie: linie złożone wyłącznie z „Etykieta: <b>wartość</b> [dopisek]” (oddzielone „ · ”) → siatka kafelków. */
@@ -1558,7 +1741,7 @@ function ensureUI() {
     '<button class="ads-hb" id="adstats-settings" title="Ustawienia, kopia zapasowa, dane">' + icon('gear', 16) + '<span class="t">Ustawienia</span></button>' +
     '<button class="ads-hb" id="adstats-full"></button>' +
     '<button class="ads-hb" id="adstats-close" title="Zamknij" aria-label="Zamknij">' + icon('close', 16) + '</button></div>' +
-    '<div id="adstats-tabs"><div class="ads-groups"></div><div class="ads-subs"></div></div>' +
+    '<div id="adstats-tabs"><div class="ads-groups"></div><div class="ads-subs"></div><svg class="ads-i ads-mark" viewBox="0 0 200 200" fill="none" aria-hidden="true">' + artTarget(100, 100, 86, ['t20']) + '</svg></div>' +
     '<div id="adstats-status" role="status" style="display:none"></div>' +
     '<div id="adstats-body"></div>';
   const css = document.createElement('style');
@@ -1584,9 +1767,16 @@ function ensureUI() {
   }, 250); });
 
   const groups = uiTabs.querySelector('.ads-groups');
+  let sec = null;
   for (const g of UI_GROUPS) {
     const list = groupModules(g.id);
     if (!list.length) continue;
+    if (g.sec && g.sec !== sec) { // podpis części menu (widać go tylko na pełnym ekranie)
+      const h = document.createElement('div');
+      h.className = 'ads-gsec'; h.dataset.sec = g.sec; h.textContent = g.sec;
+      groups.appendChild(h);
+    }
+    sec = g.sec;
     const t = document.createElement('button');
     t.className = 'ads-group';
     t.dataset.group = g.id;
@@ -1707,6 +1897,10 @@ function drawTabs(mod) {
   const isSet = mod.id === 'settings';
   const gid = isSet ? null : uiGroupOf(mod);
   for (const t of uiTabs.querySelectorAll('.ads-group')) { t.style.display = uiGroupHidden(t.dataset.group) ? 'none' : ''; t.classList.toggle('on', t.dataset.group === gid); t.setAttribute('aria-pressed', String(t.dataset.group === gid)); }
+  const vis = uiVisibleGroups();
+  for (const h of uiTabs.querySelectorAll('.ads-gsec')) h.hidden = !vis.some((g) => g.sec === h.dataset.sec);
+  // kolor zakładki (--ac w CSS): ikony, główna liczba i ilustracja
+  uiPanel.dataset.g = gid || 'settings';
   uiGear.classList.toggle('on', isSet);
   uiGear.setAttribute('aria-pressed', String(isSet));
   const subs = uiTabs.querySelector('.ads-subs');
@@ -1714,7 +1908,7 @@ function drawTabs(mod) {
   subs.style.display = list.length > 1 ? 'flex' : 'none';
   // pełny ekran: podzakładki pod aktywną grupą w bocznym menu; okienko: pasek pod grupami
   const active = uiTabs.querySelector('.ads-group.on');
-  if (uiPanel.classList.contains('ads-full') && window.innerWidth > 760 && active) active.after(subs); else uiTabs.appendChild(subs);
+  if (uiPanel.classList.contains('ads-full') && window.innerWidth > 760 && active) active.after(subs); else uiTabs.querySelector('.ads-groups').after(subs);
   const focused = subs.contains(document.activeElement) ? mod.id : null;
   subs.innerHTML = '';
   for (const m of list) {
@@ -1792,8 +1986,8 @@ async function renderModule(mod) {
     if (accountId !== acct) return;
     if (seq === renderSeq && activeId === mod.id) {
       const top = uiBody.scrollTop;
-      uiBody.innerHTML = /</.test(html) ? html : '<div class="ads-empty">' + icon(mod.group || 'other', 36) + html + '</div>';
-      uiPolish(uiBody);
+      uiBody.innerHTML = /</.test(html) ? html : '<div class="ads-empty">' + artFor(mod.id, 'ads-empty-art') + html + '</div>';
+      uiPolish(uiBody, mod.id);
       uiBody.classList.remove('busy');
       uiBody.scrollTop = top;
     }
@@ -2450,8 +2644,8 @@ function bobsDblWide(nums, t, rate, name, legsN) {
 // i lista meczów pogrupowana po dniach (klik w mecz = jego legi)
 // ---------------------------------------------------------------------------
 
-const X01S_DAYS = 10;            // ile dni pokazać od razu i ile dokłada „Pokaż starsze”
-let x01sDays = X01S_DAYS;        // do przeładowania strony
+const X01S_DAYS = 10;            // ile dni dokłada „Pokaż starsze” (od razu: 10 na pełnym ekranie, 5 w okienku)
+let x01sMore = 0;                // dołożone dni, do przeładowania strony
 const x01sOpen = new Set();      // id rozwiniętych meczów (przeżywa ponowny render po synchronizacji)
 
 /** Odmiana po polsku: 1 mecz, 2 mecze, 5 meczów. */
@@ -2476,12 +2670,15 @@ function x01sMatchTable(days, wide) {
   const time = (iso) => new Date(iso).toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' });
   const day = (iso) => new Date(iso).toLocaleDateString('pl-PL', { weekday: 'short', day: '2-digit', month: '2-digit', year: '2-digit' });
   const rival = (m) => (m.opp === 'bot' ? 'bot ' + m.ppr : m.opp === 'human' ? 'gracz' : m.opp === 'guest' ? 'gość' : m.opp === 'multi' ? '3+ graczy' : 'solo');
+  const rivalIcon = (m) => icon(m.opp === 'bot' ? 'bot' : m.opp === 'solo' ? 'x01' : 'user', 13);
   const result = (m) => {
     const w = m.legs.filter((l) => l.won).length, n = m.legs.length;
     if (m.opp === 'solo') return x01sLegs(n);
     if (m.opp === 'multi') return w + ' z ' + x01sLegs(n);
     return '<b style="color:' + (w > n - w ? COLORS.good : w < n - w ? COLORS.bad : COLORS.muted) + '">' + w + ':' + (n - w) + '</b>';
   };
+  // kolorowy pasek z lewej: wygrany / przegrany mecz (z jednym rywalem)
+  const tone = (m) => { const w = m.legs.filter((l) => l.won).length * 2 - m.legs.length; return m.opp === 'solo' || m.opp === 'multi' || !w ? '' : w > 0 ? ' won' : ' lost'; };
   const nums = (legs) => (wide
     ? '<td><b>' + fx(x01Avg(legs)) + '</b></td><td>' + fx(x01F9(legs)) + '</td><td>' + pct(x01Co(legs)) + '</td>'
     : '<td><b>' + fx(x01Avg(legs)) + '</b><small>F9 ' + fx(x01F9(legs)) + '</small></td><td>' + pct(x01Co(legs)) + '</td>');
@@ -2495,9 +2692,9 @@ function x01sMatchTable(days, wide) {
       d.matches.map((m) => {
         const open = x01sOpen.has(m.id);
         const btn = (inner) => '<button class="ads-mbtn" aria-expanded="' + open + '" title="Pokaż legi">' + icon('chev', 14) + '<span>' + inner + '</span></button>';
-        return '<tr class="ads-match" data-ads-action="match" data-id="' + esc(m.id) + '"><td>' + (wide
-          ? btn(time(m.at)) + '</td><td>' + esc(rival(m)) + '</td><td>' + result(m) + '</td>'
-          : btn(time(m.at) + ' · ' + result(m) + '<small>' + esc(rival(m)) + '</small>') + '</td>') + nums(m.legs) + '</tr>' +
+        return '<tr class="ads-match' + tone(m) + '" data-ads-action="match" data-id="' + esc(m.id) + '"><td>' + (wide
+          ? btn(time(m.at)) + '</td><td><span class="ads-rival">' + rivalIcon(m) + esc(rival(m)) + '</span></td><td>' + result(m) + '</td>'
+          : btn(time(m.at) + ' · ' + result(m) + '<small class="ads-rival">' + rivalIcon(m) + esc(rival(m)) + '</small>') + '</td>') + nums(m.legs) + '</tr>' +
           '<tr class="ads-mlegs"' + (open ? '' : ' hidden') + '><td colspan="' + cols + '">' + legTable(m) + '</td></tr>';
       }).join('')).join('') + '</table>';
 }
@@ -2531,8 +2728,9 @@ registerModule({
       '<div>Ostatnia sesja: <b>' + fx(last.avg) + '</b>' + (prevAvg != null ? ' vs średnia 5 poprzednich ' + fx(prevAvg) + ' ' + uiDelta(last.avg - prevAvg) : '') + '</div>' +
       '<div style="color:#9ca3af;font-size:12px">' + sessions.length + ' sesji · ' + g.legs.length + ' legów · sesja = przerwa ≤ ' + getSetting('sessionGapMin') + ' min</div>';
     const days = x01sByDay(matches.filter((m) => m.data.key === g.key));
-    const list = uiCard('Mecze według dni', 'act', x01sMatchTable(days.slice(0, x01sDays), ctx.wide) +
-      (days.length > x01sDays ? '<div class="ads-more"><button class="ads-btn" data-ads-action="more">Pokaż starsze (' + x01sPl(days.length - x01sDays, 'dzień', 'dni', 'dni') + ')</button></div>' : ''), 'ads-span');
+    const shown = (ctx.wide ? X01S_DAYS : X01S_DAYS / 2) + x01sMore;
+    const list = uiCard('Mecze według dni', 'act', x01sMatchTable(days.slice(0, shown), ctx.wide) +
+      (days.length > shown ? '<div class="ads-more"><button class="ads-btn" data-ads-action="more">Pokaż starsze (' + x01sPl(days.length - shown, 'dzień', 'dni', 'dni') + ')</button></div>' : ''), 'ads-span');
     let html = g.html;
 
     if (ctx.wide) {
@@ -2554,7 +2752,7 @@ registerModule({
   },
 
   onAction(name, el, ctx) {
-    if (name === 'more') { x01sDays += X01S_DAYS; ctx.rerender(); return; }
+    if (name === 'more') { x01sMore += X01S_DAYS; ctx.rerender(); return; }
     if (name !== 'match') return;
     // bez ponownego renderu: przewinięcie i fokus zostają na miejscu
     const id = el.dataset.id, open = !x01sOpen.has(id);
@@ -2587,6 +2785,9 @@ registerModule({
 // Tabela doubles liczona z rzutów: próba na Dn = lotka rzucona przy pozostałych 2n (≤ 40) albo 50 (DB).
 // Może się nieznacznie różnić od liczby prób Autodarts (inna definicja próby). Tylko double-out.
 // ---------------------------------------------------------------------------
+
+const X01C_ROWS = 8;       // okienko: tyle pól od razu, reszta po „Pokaż resztę”
+let x01cAll = false;       // do przeładowania strony
 
 registerModule({
   id: 'x01checkout',
@@ -2645,10 +2846,13 @@ registerModule({
     }
     html += '<div style="margin-top:8px;padding-top:8px;border-top:1px solid #333;font-size:12px;color:#9ca3af">Doubles, na których kończę (próba = lotka przy pozostałych 2n / 50):</div>' +
       '<table><tr><th>Pole</th><th>Zakończenia</th><th>Skuteczność <small>trafione/próby</small></th></tr>' +
-      rows.slice(0, 15).map((k) => { const d = dbl[k]; return '<tr title="' + esc(k + '\nZakończone legi: ' + d.f + '\nPróby: ' + d.a + ', trafione: ' + d.h + (d.a ? ' (' + pct((d.h / d.a) * 100) + ')' : '')) + '"><td>' + esc(k) + '</td><td><b>' + d.f + '</b></td><td>' + (d.a ? pct((d.h / d.a) * 100) + uiMeter(d.h / d.a) + '<small>' + d.h + '/' + d.a + '</small>' : '–') + '</td></tr>'; }).join('') +
-      '</table>' + (rows.length > 15 ? '<div style="color:#9ca3af;font-size:11px">pokazano 15 z ' + rows.length + '</div>' : '');
+      rows.slice(0, x01cAll ? rows.length : X01C_ROWS).map((k) => { const d = dbl[k]; return '<tr title="' + esc(k + '\nZakończone legi: ' + d.f + '\nPróby: ' + d.a + ', trafione: ' + d.h + (d.a ? ' (' + pct((d.h / d.a) * 100) + ')' : '')) + '"><td>' + esc(k) + '</td><td><b>' + d.f + '</b></td><td>' + (d.a ? pct((d.h / d.a) * 100) + uiMeter(d.h / d.a, boardRateColor(d.h / d.a, x01Co(legs) / 100)) + '<small>' + d.h + '/' + d.a + '</small>' : '–') + '</td></tr>'; }).join('') +
+      '</table>' + (!x01cAll && rows.length > X01C_ROWS ? '<div class="ads-more"><button class="ads-btn" data-ads-action="more">Pokaż resztę (' + (rows.length - X01C_ROWS) + ')</button></div>' : '');
     return html;
   },
+
+  onAction(name, el, ctx) { if (name === 'more') { x01cAll = true; ctx.rerender(); } },
+
   summary(matches, newIds) {
     const all = x01Flat(matches.filter((m) => newIds.indexOf(m.id) < 0));
     const fresh = x01Flat(matches.filter((m) => newIds.indexOf(m.id) >= 0));
@@ -2699,7 +2903,7 @@ registerModule({
     // 100+/140+/180 na leg
     // kafelki: razem, pod spodem na leg (ogółem / ostatnie 20 legów)
     const l20 = legs.slice(-20);
-    html += box('Wysokie tury', 'other', '<div>' + [['100+', 't100'], ['140+', 't140'], ['180', 't180']].map(([lab, k]) =>
+    html += uiCard('Wysokie tury', 'up', '<div>' + [['100+', 't100'], ['140+', 't140'], ['180', 't180']].map(([lab, k]) =>
       lab + ': <b>' + sum(k) + '</b> ' + fx(sum(k) / legs.length, 2) + ' na leg<br>ost. 20: ' + fx(l20.reduce((a, l) => a + (l[k] || 0), 0) / l20.length, 2)).join(' · ') + '</div>');
 
     // rozkład lotek na wygrany leg + wykres
@@ -2771,7 +2975,8 @@ registerModule({
     const avg3 = (p, d) => (d ? (p / d) * 3 : null);
 
     const wrap = (inner) => (ctx.wide ? uiCard('Wyniki według rywala', 'x01', inner, 'ads-span2') : uiBox(inner));
-    let html = g.html + wrap(
+    const allW = list.reduce((s, d) => s + (d.opp === 'solo' ? 0 : d.lw), 0), allT = list.reduce((s, d) => s + (d.opp === 'solo' ? 0 : d.lt), 0);
+    let html = g.html + wrap((allT ? uiBig(pct((allW / allT) * 100), 'wygranych legów z rywalami (' + allW + '/' + allT + ')') : '') +
       '<table><tr><th>Rywal</th><th>Legi</th><th>Mecze</th><th>Średnia <small>moja vs rywal</small></th></tr>' +
       keys.map((k) => {
         const a = groups[k];
@@ -2790,13 +2995,12 @@ registerModule({
       return { k, ppr: a[0].ppr, rate: lt ? lw / lt : 0, lt };
     }).filter((b) => b.lt >= 10);
     if (bots.length) {
-      const easy = bots.filter((b) => b.rate >= 0.7), hard = bots.filter((b) => b.rate <= 0.3);
-      const tips = '<div style="margin-top:8px;font-size:12px">' +
-        (easy.length ? '✅ Za łatwe (≥ 70% legów): ' + easy.map((b) => '<b>' + esc(b.k) + '</b>').join(', ') + '. ' : '') +
-        (hard.length ? '⚠️ Za trudne (≤ 30%): ' + hard.map((b) => '<b>' + esc(b.k) + '</b>').join(', ') + '. ' : '') +
-        bots.filter((b) => b.rate > 0.3 && b.rate < 0.7).map((b) => esc(b.k) + ': wyrównany poziom (30–70% legów). ').join('') +
-        '</div><div style="color:#9ca3af;font-size:11px">Ocena tylko dla botów z co najmniej 10 legami.</div>';
-      html += ctx.wide ? uiCard('Dobór bota', 'coach', tips) : tips;
+      const row = (b) => {
+        const [ic, kind, text] = b.rate >= 0.7 ? ['up', 'info', 'Za łatwy – pora na mocniejszego'] : b.rate <= 0.3 ? ['down', 'warn', 'Za trudny – wróć do niego później'] : ['check', 'good', 'Wyrównany poziom – dobry do gry'];
+        return '<div class="ads-note-row">' + uiBadge(ic, kind) + '<div><b>' + esc(b.k) + '</b><small>' + text + '</small></div><b>' + pct(b.rate * 100) + '</b></div>';
+      };
+      const tips = bots.map(row).join('') + '<div style="color:#9ca3af;font-size:11px">% wygranych legów. Tylko boty z co najmniej 10 legami; za łatwy od 70%, za trudny do 30%.</div>';
+      html += uiCard('Dobór bota', 'bot', tips);
     }
     return html;
   },
@@ -3162,6 +3366,10 @@ const recEnough = (legs) => legs.some((l) => l.won) || legs.reduce((a, l) => a +
 
 const recNum = (n) => Math.round(n).toLocaleString('pl-PL');
 const recRow = (label, note, value, at) => '<tr><td>' + esc(label) + (note ? '<small>' + esc(note) + '</small>' : '') + '</td><td><b>' + esc(value) + '</b></td><td>' + (at ? fmtDate(at) : '') + '</td></tr>';
+/** Najważniejsze rekordy jako odznaki nad tabelą. */
+const recMedal = (ic, label, value, note, at) => '<div class="ads-medal">' + icon(ic, 20) + '<b>' + esc(value) + '</b><span>' + esc(label) + '</span><small>' + esc(note) + (at ? '<br>' + fmtDate(at) : '') + '</small></div>';
+/** Miejsce 1–3 w tabeli najlepszych: złoto, srebro, brąz; dalej zwykły numer. */
+const recRank = (i) => '<span class="ads-rank' + (i < 3 ? ' r' + (i + 1) : '') + '">' + (i + 1) + '</span>';
 const recTable = (rows) => '<table><tr><th>Rekord</th><th>Wynik</th><th>Data</th></tr>' + rows.join('') + '</table>';
 
 /** Najdłuższa seria kolejnych elementów spełniających ok: { n, at } (at = koniec serii). */
@@ -3203,7 +3411,7 @@ function recModes(index) {
   const by = {};
   for (const m of index) { const v = by[m.variant] || (by[m.variant] = { n: 0, darts: 0 }); v.n++; v.darts += m.darts || 0; }
   return uiCard('Mecze według trybu', 'act', '<table><tr><th>Tryb</th><th>Mecze</th><th>Lotki</th></tr>' +
-      Object.keys(by).sort((a, b) => by[b].n - by[a].n).map((k) => '<tr><td>' + esc(k) + '</td><td><b>' + recNum(by[k].n) + '</b></td><td>' + (by[k].darts ? recNum(by[k].darts) : '–') + '</td></tr>').join('') + '</table>');
+      Object.keys(by).sort((a, b) => by[b].n - by[a].n).map((k) => '<tr><td>' + esc(k) + '</td><td><b>' + recNum(by[k].n) + '</b></td><td>' + (by[k].darts ? recNum(by[k].darts) : '–') + '</td></tr>').join('') + '</table>', 'ads-later');
 }
 
 function recX01(g, profile, checkout, ctx) {
@@ -3224,24 +3432,24 @@ function recX01(g, profile, checkout, ctx) {
   const sess = recBest(x01Sessions(legs).filter((s) => recEnough(s.legs)).map((s) => ({ at: s.at, n: s.legs.length, avg: x01Avg(s.legs) })), (s) => s.avg);
   const m180 = recBest(ms, (m) => m.t180 || null);
 
-  const rows = [];
-  if (bestM) rows.push(recRow('Najlepsza średnia w meczu', 'legi ' + bestM.w + '/' + bestM.n + ' wygrane', fx(bestM.avg), bestM.at));
-  if (bestL) rows.push(recRow('Najlepsza średnia w legu', 'wygrany w ' + bestL.darts + ' lotkach', fx(legAvg(bestL)), bestL.at));
+  const medals = [], rows = [];
+  if (bestM) medals.push(recMedal('rec', 'Najlepsza średnia w meczu', fx(bestM.avg), 'legi ' + bestM.w + '/' + bestM.n, bestM.at));
+  if (bestL) medals.push(recMedal('x01', 'Najlepsza średnia w legu', fx(legAvg(bestL)), bestL.darts + ' lotek', bestL.at));
+  if (co) medals.push(recMedal('rc', 'Najwyższy checkout', String(co.finPts), 'na ' + co.fin, co.at));
   if (sess) rows.push(recRow('Najlepsza średnia sesji', sess.n + ' legów', fx(sess.avg), sess.at));
   if (f9) rows.push(recRow('Najlepsze first 9', 'średnia z 9 pierwszych lotek lega', fx(f9.f9 / 3), f9.at));
   if (short) rows.push(recRow('Najkrótszy wygrany leg', '', short.darts + ' lotek', short.at));
-  if (co) rows.push(recRow('Najwyższy checkout', 'zakończony na ' + co.fin, String(co.finPts), co.at));
   if (hi) rows.push(recRow('Najwyższa tura', '', String(hi.hi), hi.at));
   if (m180) rows.push(recRow('Najwięcej 180 w meczu', '', String(m180.t180), m180.at));
 
   const n = ctx.wide ? 10 : 5;
   const topM = full.slice().sort((a, b) => b.avg - a.avg).slice(0, n);
   const topL = won.slice().sort((a, b) => legAvg(b) - legAvg(a)).slice(0, n);
-  return uiCard('X01 · ' + g.key, 'x01', recTable(rows)) +
+  return uiCard('X01 · ' + g.key, 'x01', (medals.length ? '<div class="ads-medals">' + medals.join('') + '</div>' : '') + (rows.length ? recTable(rows) : '')) +
     (topM.length > 1 ? uiCard('Najlepsze mecze X01', 'x01', '<table><tr><th>Data</th><th>Legi</th><th>Średnia</th></tr>' +
-      topM.map((m) => '<tr><td>' + fmtDate(m.at) + '</td><td>' + m.w + '/' + m.n + '</td><td><b>' + fx(m.avg) + '</b></td></tr>').join('') + '</table>') : '') +
+      topM.map((m, i) => '<tr><td>' + recRank(i) + fmtDate(m.at) + '</td><td>' + m.w + '/' + m.n + '</td><td><b>' + fx(m.avg) + '</b></td></tr>').join('') + '</table>', 'ads-later') : '') +
     (topL.length > 1 ? uiCard('Najlepsze wygrane legi X01', 'x01', '<table><tr><th>Data</th><th>Lotki</th><th>Średnia</th></tr>' +
-      topL.map((l) => '<tr><td>' + fmtDate(l.at) + '</td><td>' + l.darts + '</td><td><b>' + fx(legAvg(l)) + '</b></td></tr>').join('') + '</table>') : '');
+      topL.map((l, i) => '<tr><td>' + recRank(i) + fmtDate(l.at) + '</td><td>' + l.darts + '</td><td><b>' + fx(legAvg(l)) + '</b></td></tr>').join('') + '</table>', 'ads-later') : '');
 }
 
 /** Bob's 27: wynik końcowy lega (ten sam co w zakładce Bob's 27), osobno dla każdego ustawienia order · mode. */
@@ -3262,7 +3470,7 @@ function recBobs(matches, doubles) {
   const hits = recBest(dl, (l) => l.hits || null), fields = recBest(dl, (l) => l.fields || null);
   if (hits) rows.push(recRow('Najwięcej trafionych doubli', 'lotki w jednym legu', String(hits.hits), hits.at));
   if (fields) rows.push(recRow('Najwięcej zaliczonych pól', 'z ' + fields.n + ' w legu', String(fields.fields), fields.at));
-  return uiCard("Bob's 27", 'bobs', recTable(rows));
+  return uiCard("Bob's 27", 'bobs', recTable(rows), 'ads-later');
 }
 
 function recCheckout(matches) {
@@ -3277,7 +3485,7 @@ function recCheckout(matches) {
   if (hi) rows.push(recRow('Najwyższy checkout', 'w ' + hi.d + ' lotkach', String(hi.t), hi.at));
   if (st.n) rows.push(recRow('Udane z rzędu', 'najdłuższa seria', String(st.n), st.at));
   rows.push(recRow('Udane checkouty', 'z ' + legs.length + ' legów', String(ok.length), null));
-  return uiCard('Random Checkout', 'rc', recTable(rows));
+  return uiCard('Random Checkout', 'rc', recTable(rows), 'ads-later');
 }
 
 // ===== src/modules/activity.js =====
@@ -4286,8 +4494,8 @@ async function coachReset(acct) {
 function coachIntro() {
   // ilustracja: tarcza z lotkami w T20 i D20, wokół „notatki trenera”
   const hero = '<svg class="ads-i ads-hero" width="150" height="112" viewBox="0 0 150 112" fill="none" aria-hidden="true">' +
-    '<circle cx="75" cy="58" r="52" fill="#1d3a6e" opacity=".35"/>' + coachArtBoard(75, 58, 38) +
-    coachArtDart(75, 34.5, -38, 1.2) + coachArtDart(77, 58, -12, 1.2) +
+    '<circle cx="75" cy="58" r="52" fill="#1d3a6e" opacity=".35"/>' + artBoard(75, 58, 38) +
+    artDart(75, 34.5, -38, 1.2) + artDart(77, 58, -12, 1.2) +
     '<g transform="translate(8 18) rotate(-8)"><rect width="34" height="24" rx="5" fill="#0b1220" stroke="#334766"/><path d="M6 8h22M6 13h16M6 18h19" stroke="#60a5fa" stroke-width="2" stroke-linecap="round"/></g>' +
     '<g transform="translate(110 70) rotate(7)"><rect width="34" height="26" rx="5" fill="#0b1220" stroke="#334766"/><path d="M6 19l6-6 5 4 10-9" stroke="#22c55e" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></g>' +
     '<path d="M122 22l2 5 5 2-5 2-2 5-2-5-5-2 5-2Z" fill="#facc15"/><path d="M20 84l1.5 3.5 3.5 1.5-3.5 1.5-1.5 3.5-1.5-3.5-3.5-1.5 3.5-1.5Z" fill="#93c5fd"/></svg>';
@@ -4888,7 +5096,7 @@ function coachHtml(A, V, wide) {
 
   // cel dnia
   if (V.focus) {
-    html += box('<div style="color:#93c5fd;font-size:11px;font-weight:600;letter-spacing:.04em">CEL NA DZIŚ</div>' +
+    html += box('<div class="ads-eyebrow ads-is-goal">' + icon('logo', 15) + 'CEL NA DZIŚ</div>' +
       '<div style="font-size:15px;font-weight:600;margin-top:2px">' + esc(V.focus.title) + '</div>' +
       '<div style="margin-top:4px">' + esc(V.focus.text) + '</div>' + facts(V.focus));
   }
@@ -4897,11 +5105,11 @@ function coachHtml(A, V, wide) {
   if (V.steps.length) {
     html += head('Plan na dziś (~' + V.steps.reduce((a, s) => a + s.min, 0) + ' min):') +
       V.steps.map((s, i) => '<div class="ads-step"><span class="ads-stepn">' + (i + 1) + '</span><div><b>' + esc(s.game ? 'Mecz kontrolny' : s.d.name) + '</b> <span style="color:#9ca3af">· ' + s.min + ' min</span>' +
-        '<small>' + esc(s.how) + '</small>' + (s.goal ? '<small>🎯 ' + esc(s.goal) + '</small>' : '') + (s.app ? '<small>▶ ' + esc(s.app) + '</small>' : '') + '</div></div>').join('');
+        '<small>' + esc(s.how) + '</small>' + (s.goal ? '<small class="ads-hint">' + icon('logo', 13) + esc(s.goal) + '</small>' : '') + (s.app ? '<small class="ads-hint">' + icon('play', 13) + esc(s.app) + '</small>' : '') + '</div></div>').join('');
   }
 
   // pozostałe wnioski
-  const kindIcon = (f) => (f.kind === 'good' ? '✅' : f.kind === 'info' ? '💡' : '⚠️');
+  const kindIcon = (f) => (f.kind === 'good' ? uiBadge('check', 'good') : f.kind === 'info' ? uiBadge('bulb', 'info') : uiBadge('warn', 'warn'));
   const others = V.F.filter((f) => f !== V.focus).sort((a, b) => (a.kind === 'good') - (b.kind === 'good') || b.sev - a.sev).slice(0, 6);
   if (others.length) {
     html += head('Co jeszcze widzę:') +
@@ -4923,9 +5131,9 @@ function coachHtml(A, V, wide) {
 
   // wiedza na dziś
   if (V.tip || V.co.route) {
-    html += box('<div style="color:#93c5fd;font-size:11px;font-weight:600;letter-spacing:.04em">WIEDZA NA DZIŚ</div>' +
+    html += box('<div class="ads-eyebrow ads-is-tip">' + icon('bulb', 15) + 'WIEDZA NA DZIŚ</div>' +
       (V.tip ? '<div style="margin-top:4px">' + esc(V.tip.text) + '</div>' : '') +
-      (V.co.route ? '<div class="ads-route" style="margin-top:8px;font-size:12px;color:#9ca3af">Droga dnia: <b style="color:#e5e7eb">' + V.co.v + '</b> = <b style="color:#e5e7eb">' + esc(V.co.route) + '</b></div>' : ''));
+      (V.co.route ? '<div class="ads-route"><span>Droga dnia</span><b class="n">' + V.co.v + '</b>' + String(V.co.route).split(' ').map((x) => '<b>' + esc(x) + '</b>').join(icon('next', 12)) + '</div>' : ''));
   }
 
   // pełny ekran: postępy tydzień po tygodniu
@@ -4951,22 +5159,6 @@ function coachHtml(A, V, wide) {
   return html;
 }
 
-// mała tarcza: 20 sektorów na przemian, pierścienie double/treble czerwono-zielone, bull
-function coachArtBoard(cx, cy, r) {
-  const pt = (rr, deg) => { const t = ((deg - 90) * Math.PI) / 180; return (cx + rr * Math.cos(t)).toFixed(2) + ' ' + (cy + rr * Math.sin(t)).toFixed(2); };
-  const ring = (r0, r1, a0, a1, fill) => '<path d="M' + pt(r1, a0) + 'A' + r1 + ' ' + r1 + ' 0 0 1 ' + pt(r1, a1) + 'L' + pt(r0, a1) + 'A' + r0 + ' ' + r0 + ' 0 0 0 ' + pt(r0, a0) + 'Z" fill="' + fill + '"/>';
-  let g = '<circle cx="' + cx + '" cy="' + cy + '" r="' + (r + 3) + '" fill="#0b1220" stroke="#334766" stroke-width="1.5"/>';
-  for (let i = 0; i < 20; i++) {
-    const a0 = i * 18 - 9, a1 = a0 + 18, even = i % 2 === 0;
-    g += ring(r * 0.1, r, a0, a1, even ? '#1f2937' : '#d6cfb8');
-    g += ring(r * 0.9, r, a0, a1, even ? '#dc2626' : '#16a34a') + ring(r * 0.55, r * 0.63, a0, a1, even ? '#dc2626' : '#16a34a');
-  }
-  return g + '<circle cx="' + cx + '" cy="' + cy + '" r="' + r * 0.1 + '" fill="#16a34a"/><circle cx="' + cx + '" cy="' + cy + '" r="' + r * 0.045 + '" fill="#dc2626"/>';
-}
-// lotka: grot w (x, y), korpus pod kątem ang (stopnie, 0 = w prawo, ujemne = w górę)
-const coachArtDart = (x, y, ang, sc) => '<g transform="translate(' + x + ' ' + y + ') rotate(' + ang + ') scale(' + (sc || 0.9) + ')"><path d="M0 0 9 0" stroke="#e2e8f0" stroke-width="1.6" stroke-linecap="round"/>' +
-  '<rect x="8" y="-2.4" width="12" height="4.8" rx="2" fill="#94a3b8"/><path d="M11 -2.4v4.8M14 -2.4v4.8M17 -2.4v4.8" stroke="#64748b" stroke-width=".8"/><path d="M20 -1 27 -1 27 1 20 1Z" fill="#cbd5e1"/><path d="M25 0 35 -7 32 0 35 7Z" fill="#3b82f6"/></g>';
-
 /**
  * Obrazek przy powitaniu, dobrany do sytuacji: rekord → puchar, seria dni → płomień,
  * powrót po przerwie → wschód słońca, cel dnia na double → tarcza z lotką w doublu, inaczej lotka w T20.
@@ -4975,7 +5167,7 @@ const coachArtDart = (x, y, ang, sc) => '<g transform="translate(' + x + ' ' + y
 function coachArt(A, V) {
   const has = (id) => V.F.some((f) => f.id === id);
   const svg = (inner, label) => '<svg class="ads-i ads-art" width="64" height="64" viewBox="0 0 64 64" fill="none" role="img" aria-label="' + label + '">' + inner + '</svg>';
-  const board = coachArtBoard, dart = coachArtDart;
+  const board = artBoard, dart = artDart;
   if (has('f-rec-session') || has('f-bobs-rec')) {
     return svg('<path d="M22 12h20v10a10 10 0 0 1-20 0Z" fill="#facc15"/><path d="M22 15h-6a6 6 0 0 0 7 9M42 15h6a6 6 0 0 1-7 9" stroke="#facc15" stroke-width="2.5"/>' +
       '<path d="M29 32h6v8h-6Z" fill="#eab308"/><rect x="23" y="40" width="18" height="5" rx="1.5" fill="#ca8a04"/><path d="M32 16l1.8 3.6 4 .6-2.9 2.8.7 4-3.6-1.9-3.6 1.9.7-4-2.9-2.8 4-.6Z" fill="#fef9c3"/>' +
@@ -5207,7 +5399,7 @@ window.__adstats = {
   get: async (path) => { await consentGate(); return apiGet(path); },
   selfCheck,
   // dla testów (tests/run.js)
-  _t: { coach: { analyze: coachAnalyze, plan: coachPlanDay, findings: coachFindings, report: coachReport, bench: coachBench, reset: coachReset }, boardTargetXY, boardPolarOffset, boardAngle, x01MyLegs, x01Darts, bobsRounds, slimStats, getSetting, setSetting, syncAll, syncChainOk, syncEtaMs, syncEtaText, importBackup, exportBackup, hasConsent, setConsent, acceptWelcome, deleteMyData, welcomeText, autoSyncNow, UI_GROUPS, groupModules, showToast, uiLastTab, uiVisibleGroups, uiGroupHidden },
+  _t: { coach: { analyze: coachAnalyze, plan: coachPlanDay, findings: coachFindings, report: coachReport, bench: coachBench, reset: coachReset }, boardTargetXY, boardPolarOffset, boardAngle, x01MyLegs, x01Darts, bobsRounds, slimStats, getSetting, setSetting, syncAll, syncChainOk, syncEtaMs, syncEtaText, importBackup, exportBackup, hasConsent, setConsent, acceptWelcome, deleteMyData, welcomeText, autoSyncNow, UI_GROUPS, ART, groupModules, showToast, uiLastTab, uiVisibleGroups, uiGroupHidden },
 };
 
 /**
