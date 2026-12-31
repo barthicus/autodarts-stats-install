@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Autodarts Stats
 // @namespace    https://barthicus.github.io/autodarts-stats-install/
-// @version      3.5.0
+// @version      3.6.0
 // @description  Nieoficjalne statystyki meczów Autodarts (niezależny dodatek)
 // @match        https://play.autodarts.com/*
 // @match        https://play.autodarts.io/*
@@ -18,7 +18,7 @@
   if (window.__adstats) { if ("userscript" === 'bookmarklet') window.__adstats.open(); return; }
   if (!/(^|\.)autodarts\.(com|io)$/.test(location.hostname)) { if ("userscript" === 'bookmarklet') alert('Otwórz play.autodarts.com i kliknij zakładkę ponownie.'); return; }
   const ADS_TARGET = "userscript";
-  const ADS_VERSION = "3.5.0";
+  const ADS_VERSION = "3.6.0";
 
 // ===== src/core/util.js =====
 // ---------------------------------------------------------------------------
@@ -1111,6 +1111,7 @@ const ICONS = {
   rc: '<path d="M5 21V4M5 4h12l-2.5 4L17 12H5"/>',
   map: '<circle cx="12" cy="12" r="9"/><circle cx="9" cy="9" r="1" fill="currentColor"/><circle cx="14" cy="8" r="1" fill="currentColor"/><circle cx="12" cy="12" r="1" fill="currentColor"/><circle cx="15" cy="14" r="1" fill="currentColor"/><circle cx="9" cy="15" r="1" fill="currentColor"/>',
   act: '<rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4M8 14h2M14 14h2M8 17h2"/>',
+  rec: '<path d="M7 4h10v5a5 5 0 0 1-10 0V4ZM7 5.5H3.5V7A3.5 3.5 0 0 0 7 10.5M17 5.5h3.5V7a3.5 3.5 0 0 1-3.5 3.5M12 14v3.5M8 20.5c0-2 1.6-3 4-3s4 1 4 3Z"/>',
   other: '<path d="M4 20V10M10 20V4M16 20v-7M21 20H3"/>',
   refresh: '<path d="M20 11a8 8 0 1 0-2 6.3M20 5v6h-6"/>',
   gear: '<path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h7M15 17h5"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="13" cy="17" r="2"/>',
@@ -1137,6 +1138,7 @@ const UI_GROUPS = [
   { id: 'x01', name: 'X01' },
   { id: 'bobs', name: "Bob's 27" },
   { id: 'rc', name: 'Checkout' },
+  { id: 'rec', name: 'Rekordy' },
   { id: 'map', name: 'Mapa' },
   { id: 'act', name: 'Aktywność' },
   { id: 'other', name: 'Inne' },
@@ -1267,6 +1269,17 @@ const UI_CSS = `
 #adstats-panel tr[data-tip]:hover td:first-child{box-shadow:inset 3px 0 0 #3b82f6}
 #adstats-body div[data-tip]:hover>span:not(:first-child),.ads-stack i:hover{filter:brightness(1.3)}
 .ads-stack i{transition:filter .12s}
+#adstats-panel .ads-matches tr td{background:none}
+#adstats-panel .ads-matches .ads-mday td{padding-top:9px;border-top:1px solid #273449;background:#1a2740}
+#adstats-panel .ads-matches .ads-match{cursor:pointer}
+#adstats-panel .ads-matches .ads-match:hover td{background:#22304d}
+#adstats-panel .ads-matches .ads-mlegs>td{padding:2px 0 10px 20px}
+#adstats-panel .ads-mlegs table{border-radius:8px;overflow:hidden;background:#0b1220}
+#adstats-panel .ads-mbtn{display:flex;align-items:center;gap:6px;padding:0;border:0;background:none;color:inherit;font-size:inherit;text-align:left}
+#adstats-panel .ads-mbtn .ads-i{color:#94a3b8;transform:rotate(-90deg);transition:transform .15s}
+#adstats-panel .ads-mbtn[aria-expanded=true] .ads-i{transform:none}
+@media (max-width:430px){#adstats-panel .ads-matches .ads-mlegs>td{padding-left:0}}
+.ads-more{margin-top:10px;text-align:center}
 .ads-ctx{margin:0 0 8px 2px;color:#94a3b8;font-size:12px}
 .ads-fold>summary{display:flex;align-items:center;gap:8px;margin:-2px 0;list-style:none;user-select:none}
 .ads-fold>summary::-webkit-details-marker{display:none}
@@ -2155,6 +2168,15 @@ function x01Darts(s, idx) {
   return out;
 }
 
+/** Rywal w meczu: { opp: 'solo' | 'bot' | 'human' | 'guest' | 'multi', ppr: poziom bota albo null }. */
+function x01Opponent(s, idx) {
+  const others = (s.players || []).filter((p, i) => i !== idx);
+  if (!others.length) return { opp: 'solo', ppr: null };
+  if (others.length > 1) return { opp: 'multi', ppr: null };
+  const o = others[0];
+  return o.cpuPPR != null ? { opp: 'bot', ppr: o.cpuPPR } : { opp: o.userId ? 'human' : 'guest', ppr: null };
+}
+
 /** Data bez ułamków sekund (oszczędność miejsca w cache). */
 const x01ShortAt = (iso) => (iso ? String(iso).replace(/\.\d+Z$/, 'Z') : iso);
 
@@ -2425,17 +2447,71 @@ function bobsDblWide(nums, t, rate, name, legsN) {
 // ===== src/modules/x01sessions.js =====
 // ---------------------------------------------------------------------------
 // modules/x01sessions.js – X01: średnia per sesja (sesja = legi z przerwą ≤ 90 min)
+// i lista meczów pogrupowana po dniach (klik w mecz = jego legi)
 // ---------------------------------------------------------------------------
+
+const X01S_DAYS = 10;            // ile dni pokazać od razu i ile dokłada „Pokaż starsze”
+let x01sDays = X01S_DAYS;        // do przeładowania strony
+const x01sOpen = new Set();      // id rozwiniętych meczów (przeżywa ponowny render po synchronizacji)
+
+/** Odmiana po polsku: 1 mecz, 2 mecze, 5 meczów. */
+const x01sPl = (n, one, few, many) => n + ' ' + (n === 1 ? one : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? few : many);
+const x01sLegs = (n) => x01sPl(n, 'leg', 'legi', 'legów');
+
+/** Mecze (dane modułu) → dni od najnowszego: [{ at, legs, matches: [{ id, at, opp, ppr, legs }] }]. Dzień = data pierwszego lega. */
+function x01sByDay(matches) {
+  const days = new Map();
+  const list = matches.filter((m) => (m.data.legs || []).length).map((m) => ({ id: m.id, at: m.data.legs[0].at, opp: m.data.opp, ppr: m.data.ppr, legs: m.data.legs }));
+  for (const m of list.sort((a, b) => new Date(b.at) - new Date(a.at))) {
+    const k = fmtDate(m.at);
+    if (!days.has(k)) days.set(k, { at: m.at, legs: [], matches: [] });
+    days.get(k).matches.push(m);
+    days.get(k).legs.push(...m.legs);
+  }
+  return Array.from(days.values());
+}
+
+/** Tabela: wiersz dnia, pod nim mecze; pod każdym meczem ukryty wiersz z legami. */
+function x01sMatchTable(days, wide) {
+  const time = (iso) => new Date(iso).toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' });
+  const day = (iso) => new Date(iso).toLocaleDateString('pl-PL', { weekday: 'short', day: '2-digit', month: '2-digit', year: '2-digit' });
+  const rival = (m) => (m.opp === 'bot' ? 'bot ' + m.ppr : m.opp === 'human' ? 'gracz' : m.opp === 'guest' ? 'gość' : m.opp === 'multi' ? '3+ graczy' : 'solo');
+  const result = (m) => {
+    const w = m.legs.filter((l) => l.won).length, n = m.legs.length;
+    if (m.opp === 'solo') return x01sLegs(n);
+    if (m.opp === 'multi') return w + ' z ' + x01sLegs(n);
+    return '<b style="color:' + (w > n - w ? COLORS.good : w < n - w ? COLORS.bad : COLORS.muted) + '">' + w + ':' + (n - w) + '</b>';
+  };
+  const nums = (legs) => (wide
+    ? '<td><b>' + fx(x01Avg(legs)) + '</b></td><td>' + fx(x01F9(legs)) + '</td><td>' + pct(x01Co(legs)) + '</td>'
+    : '<td><b>' + fx(x01Avg(legs)) + '</b><small>F9 ' + fx(x01F9(legs)) + '</small></td><td>' + pct(x01Co(legs)) + '</td>');
+  const legTable = (m) => '<table><tr><th>Leg</th><th>Lotki</th>' + (wide ? '<th>Średnia</th><th>First 9</th>' : '<th>Śr. <small>F9</small></th>') + '<th title="Najwyższa tura w legu">Tura <small>najw.</small></th><th title="Checkout, pod nim trafione / wszystkie próby na double">CO <small>próby</small></th></tr>' +
+    m.legs.map((l, i) => '<tr><td>' + (i + 1) + (m.opp === 'solo' ? '' : l.won ? ' <b style="color:' + COLORS.good + '">wygrany</b>' : ' <span style="color:' + COLORS.bad + '">przegrany</span>') + '</td><td>' + l.darts + '</td>' +
+      '<td><b>' + fx(x01Avg([l])) + '</b>' + (wide ? '</td><td>' + fx(x01F9([l])) : '<small>F9 ' + fx(x01F9([l])) + '</small>') + '</td><td>' + (l.hi || 0) + '</td>' +
+      '<td>' + (l.finPts ? '<b>' + l.finPts + '</b>' : '–') + (l.co ? '<small>' + (l.coHit || 0) + '/' + l.co + '</small>' : '') + '</td></tr>').join('') + '</table>';
+  const cols = wide ? 6 : 3;
+  return '<table class="ads-matches"><tr>' + (wide ? '<th>Mecz</th><th>Rywal</th><th>Wynik w legach</th><th>Średnia</th><th>First 9</th><th>CO%</th>' : '<th>Mecz</th><th>Śr. <small>F9</small></th><th>CO%</th>') + '</tr>' +
+    days.map((d) => '<tr class="ads-mday"><td' + (wide ? ' colspan="3"' : '') + '><b>' + esc(day(d.at)) + '</b><small>' + x01sPl(d.matches.length, 'mecz', 'mecze', 'meczów') + ' · ' + x01sLegs(d.legs.length) + '</small></td>' + nums(d.legs) + '</tr>' +
+      d.matches.map((m) => {
+        const open = x01sOpen.has(m.id);
+        const btn = (inner) => '<button class="ads-mbtn" aria-expanded="' + open + '" title="Pokaż legi">' + icon('chev', 14) + '<span>' + inner + '</span></button>';
+        return '<tr class="ads-match" data-ads-action="match" data-id="' + esc(m.id) + '"><td>' + (wide
+          ? btn(time(m.at)) + '</td><td>' + esc(rival(m)) + '</td><td>' + result(m) + '</td>'
+          : btn(time(m.at) + ' · ' + result(m) + '<small>' + esc(rival(m)) + '</small>') + '</td>') + nums(m.legs) + '</tr>' +
+          '<tr class="ads-mlegs"' + (open ? '' : ' hidden') + '><td colspan="' + cols + '">' + legTable(m) + '</td></tr>';
+      }).join('')).join('') + '</table>';
+}
 
 registerModule({
   id: 'x01sessions',
   name: 'X01 sesje',
   group: 'x01', tab: 'Sesje',
   variant: 'X01',
-  dataVersion: 3, // 2: key raz na mecz; 3: won z winnerPlayerId
+  dataVersion: 4, // 2: key raz na mecz; 3: won z winnerPlayerId; 4: rywal, najwyższa tura, checkout lega
 
   extract(s, idx) {
-    return x01Extract(s, idx, ['won', 'darts', 'pts', 'f9', 'f9d', 'co', 'coHit']);
+    const d = x01Extract(s, idx, ['won', 'darts', 'pts', 'f9', 'f9d', 'co', 'coHit', 'hi', 'finPts']);
+    return d && Object.assign(d, x01Opponent(s, idx));
   },
 
   render(matches, ctx) {
@@ -2454,6 +2530,9 @@ registerModule({
     const stats = '<div style="margin-top:6px">Średnia ogółem: <b>' + fx(x01Avg(g.legs)) + '</b> · First 9: <b>' + fx(x01F9(g.legs)) + '</b></div>' +
       '<div>Ostatnia sesja: <b>' + fx(last.avg) + '</b>' + (prevAvg != null ? ' vs średnia 5 poprzednich ' + fx(prevAvg) + ' ' + uiDelta(last.avg - prevAvg) : '') + '</div>' +
       '<div style="color:#9ca3af;font-size:12px">' + sessions.length + ' sesji · ' + g.legs.length + ' legów · sesja = przerwa ≤ ' + getSetting('sessionGapMin') + ' min</div>';
+    const days = x01sByDay(matches.filter((m) => m.data.key === g.key));
+    const list = uiCard('Mecze według dni', 'act', x01sMatchTable(days.slice(0, x01sDays), ctx.wide) +
+      (days.length > x01sDays ? '<div class="ads-more"><button class="ads-btn" data-ads-action="more">Pokaż starsze (' + x01sPl(days.length - x01sDays, 'dzień', 'dni', 'dni') + ')</button></div>' : ''), 'ads-span');
     let html = g.html;
 
     if (ctx.wide) {
@@ -2464,21 +2543,24 @@ registerModule({
         '<div>Wygrane legi: <b>' + wins + '/' + g.legs.length + '</b> ' + pct((wins / g.legs.length) * 100) + '</div>' +
         '<div style="color:#9ca3af;font-size:12px">' + sessions.length + ' sesji · sesja = przerwa ≤ ' + getSetting('sessionGapMin') + ' min</div>');
       if (sessions.length >= 2) html += uiCard('Średnia sesji w czasie', 'other', chart(120, 640, 230), 'ads-span2');
-      html += uiCard('Ostatnie sesje', 'act',
-        '<table><tr><th>Start</th><th>Legi</th><th>Wygrane</th><th>Średnia</th><th>vs ogółem</th><th>First 9</th><th>CO%</th></tr>' +
-        sessions.slice(-30).reverse().map((x) => '<tr><td>' + fmtDateTime(x.at) + '</td><td>' + x.n + '</td><td>' + x.won + uiMeter(x.won / x.n) + '</td><td><b>' + fx(x.avg) + '</b></td>' +
-          '<td>' + uiDelta(x.avg - x01Avg(g.legs)) + '</td><td>' + fx(x.f9) + '</td><td>' + pct(x.co) + '</td></tr>').join('') + '</table>', 'ads-span');
+      html += list;
       return html;
     }
 
     html += uiBox(
       uiBig(fx(best.avg), 'najlepsza sesja (' + fmtDate(best.at) + ', ' + best.n + ' legów)') + stats + chart(60));
-    html += '<div style="margin-top:8px;padding-top:8px;border-top:1px solid #333;font-size:12px;color:#9ca3af">Ostatnie sesje:</div>' +
-      '<table><tr><th>Sesja</th><th>Śr. <small>F9</small></th><th>CO%</th></tr>' +
-      sessions.slice(-12).reverse().map((x) => '<tr title="' + esc('Sesja ' + fmtDateTime(x.at) + '\nLegi: ' + x.n + ', wygrane ' + x.won + ' (' + pct((x.won / x.n) * 100) + ')\nŚrednia: ' + fx(x.avg) + ' · First 9: ' + fx(x.f9) + '\nCheckout: ' + pct(x.co)) + '"><td>' + fmtDateTime(x.at) + '<small>' + x.n + ' legów · ' + x.won + ' wygr.</small></td>' +
-        '<td><b>' + fx(x.avg) + '</b><small>F9 ' + fx(x.f9) + '</small></td><td>' + pct(x.co) + '</td></tr>').join('') +
-      '</table>';
+    html += list;
     return html;
+  },
+
+  onAction(name, el, ctx) {
+    if (name === 'more') { x01sDays += X01S_DAYS; ctx.rerender(); return; }
+    if (name !== 'match') return;
+    // bez ponownego renderu: przewinięcie i fokus zostają na miejscu
+    const id = el.dataset.id, open = !x01sOpen.has(id);
+    if (open) x01sOpen.add(id); else x01sOpen.delete(id);
+    el.nextElementSibling.hidden = !open;
+    el.querySelector('.ads-mbtn').setAttribute('aria-expanded', String(open));
   },
 
   summary(matches, newIds) {
@@ -2659,11 +2741,7 @@ registerModule({
     const me = players[idx];
     if (!me) return null;
     const others = players.filter((p) => p.id !== me.id);
-    let opp = 'solo', ppr = null;
-    if (others.length === 1) {
-      const o = others[0];
-      if (o.cpuPPR != null) { opp = 'bot'; ppr = o.cpuPPR; } else opp = o.userId ? 'human' : 'guest';
-    } else if (others.length > 1) opp = 'multi';
+    const { opp, ppr } = x01Opponent(s, idx);
     const games = (s.games || []).filter((g) => g.finishedAt);
     if (!games.length) return null;
     const lw = games.filter((g) => g.winnerPlayerId === me.id).length;
@@ -3032,6 +3110,175 @@ registerModule({
     return 'Udane: <b>' + legs.filter((l) => l.ok).length + '/' + legs.length + '</b> (' + legs.map((l) => (l.ok ? '✓' : '✗') + l.t).join(' ') + ')';
   },
 });
+
+// ===== src/modules/records.js =====
+// ---------------------------------------------------------------------------
+// modules/records.js – Rekordy: najlepsze wyniki w każdym trybie + liczby ogółem
+//
+// Nic nie pobiera i nie ma własnych danych w cache: czyta indeks meczów (wszystkie warianty) i gotowe
+// dane innych modułów (x01profile, x01checkout, bobs27, bobs27doubles, randomcheckout).
+// Rekordy X01 są osobno dla każdych ustawień (501 / 301…), sumy (180-tki, lotki) – ze wszystkich razem.
+//
+// Średnia lega: tylko WYGRANE legi (w przegranym nie ma rzutów na double do końca, więc krótki leg zawyżałby rekord).
+// Średnia meczu i sesji: wszystkie moje legi; mecz urwany po kilku lotkach (< REC_MIN_DARTS i bez wygranego lega) odpada.
+// Remis: rekordem zostaje wcześniejszy wynik.
+// ---------------------------------------------------------------------------
+
+const REC_MIN_DARTS = 15;
+
+registerModule({
+  id: 'records',
+  name: 'Rekordy',
+  group: 'rec',
+  raw: true,
+  index: true, // małe wpisy indeksu; reszta z cache modułów
+  variants: null, // wszystkie
+
+  async render(index, ctx) {
+    const cache = await loadCache(accountId);
+    const mm = (id) => { const m = modules.find((x) => x.id === id); return m ? moduleMatches(cache, m) : []; };
+    const x01 = mm('x01profile');
+    if (!index.length && !x01.length && !mm('bobs27').length) return 'Brak meczów.';
+    // przełącznik 501 / 301 na samej górze: pasek w środku siatki zostawiałby dziury na pełnym ekranie
+    const all = x01Flat(x01), g = all.length ? x01PickGroup(all, ctx) : null;
+    return (g && /ads-opts/.test(g.html) ? g.html : '') + recOverall(index, all) + (g ? recX01(g, x01, mm('x01checkout'), ctx) : '') +
+      recBobs(mm('bobs27'), mm('bobs27doubles')) + recCheckout(mm('randomcheckout')) + recModes(index);
+  },
+});
+
+/** Najlepszy element listy wg val (null = pomiń); low = im mniej, tym lepiej. Przy remisie wcześniejszy. */
+function recBest(list, val, low) {
+  let best = null, bv = null;
+  for (const x of list) {
+    const v = val(x);
+    if (v == null || isNaN(v)) continue;
+    if (bv == null || (low ? v < bv : v > bv)) { best = x; bv = v; }
+  }
+  return best;
+}
+
+/** Czy z tych legów da się liczyć rekord średniej (nie urwany mecz z kilkoma lotkami). */
+const recEnough = (legs) => legs.some((l) => l.won) || legs.reduce((a, l) => a + l.darts, 0) >= REC_MIN_DARTS;
+
+const recNum = (n) => Math.round(n).toLocaleString('pl-PL');
+const recRow = (label, note, value, at) => '<tr><td>' + esc(label) + (note ? '<small>' + esc(note) + '</small>' : '') + '</td><td><b>' + esc(value) + '</b></td><td>' + (at ? fmtDate(at) : '') + '</td></tr>';
+const recTable = (rows) => '<table><tr><th>Rekord</th><th>Wynik</th><th>Data</th></tr>' + rows.join('') + '</table>';
+
+/** Najdłuższa seria kolejnych elementów spełniających ok: { n, at } (at = koniec serii). */
+function recStreak(list, ok) {
+  let best = { n: 0, at: null }, run = 0;
+  for (const x of list) { run = ok(x) ? run + 1 : 0; if (run > best.n) best = { n: run, at: x.at }; }
+  return best;
+}
+
+function recOverall(index, legs) {
+  if (!index.length) return '';
+  const sum = (k) => legs.reduce((a, l) => a + (l[k] || 0), 0);
+  const days = {}; // data lokalna → { at, noon, darts }
+  let darts = 0, ms = 0;
+  for (const m of index) {
+    const d = new Date(m.finishedAt), k = d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
+    const day = days[k] || (days[k] = { at: m.finishedAt, noon: new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12).getTime(), darts: 0 });
+    day.darts += m.darts || 0; darts += m.darts || 0;
+    if (m.createdAt) ms += Math.max(0, new Date(m.finishedAt) - new Date(m.createdAt));
+  }
+  const dl = Object.values(days).sort((a, b) => a.noon - b.noon);
+  dl.forEach((d, i) => { d.next = i > 0 && Math.round((d.noon - dl[i - 1].noon) / 86400000) === 1; });
+  let run = 0, streak = 0;
+  for (const d of dl) { run = d.next ? run + 1 : 1; streak = Math.max(streak, run); }
+  const top = recBest(dl, (d) => d.darts || null);
+  const p = syncProgress(new Map(index.map((m) => [m.id, m])));
+
+  return uiCard('Ogółem', 'rec',
+    uiBig(recNum(sum('t180')), '180-tki rzucone w X01') +
+    '<div>140+: <b>' + recNum(sum('t140')) + '</b> w tym 180 · 100+: <b>' + recNum(sum('t100')) + '</b> w tym 140+ i 180 · Wygrane legi X01: <b>' + recNum(legs.filter((l) => l.won).length) + '</b> z ' + recNum(legs.length) + '</div>' +
+    '<div>Mecze: <b>' + recNum(index.length) + '</b> · Lotki: <b>' + recNum(darts) + '</b> · Czas gry: <b>' + recNum(ms / 3600000) + ' h</b></div>' +
+    '<div>Dni z grą: <b>' + recNum(dl.length) + '</b> · Dni z rzędu: <b>' + streak + '</b> najdłuższa seria' + (top ? ' · Lotki w jeden dzień: <b>' + recNum(top.darts) + '</b> ' + fmtDate(top.at) : '') + '</div>' +
+    (p.pending ? '<div style="color:#fbbf24;font-size:12px">Historia nie jest jeszcze cała: do pobrania ' + p.pending + ' meczów. Rekordy mogą się zmienić.</div>' : ''));
+}
+
+/** Liczba meczów i lotek w każdym trybie; tryby bez modułu (np. Cricket, ATC) mają samą liczbę meczów. */
+function recModes(index) {
+  if (!index.length) return '';
+  const by = {};
+  for (const m of index) { const v = by[m.variant] || (by[m.variant] = { n: 0, darts: 0 }); v.n++; v.darts += m.darts || 0; }
+  return uiCard('Mecze według trybu', 'act', '<table><tr><th>Tryb</th><th>Mecze</th><th>Lotki</th></tr>' +
+      Object.keys(by).sort((a, b) => by[b].n - by[a].n).map((k) => '<tr><td>' + esc(k) + '</td><td><b>' + recNum(by[k].n) + '</b></td><td>' + (by[k].darts ? recNum(by[k].darts) : '–') + '</td></tr>').join('') + '</table>');
+}
+
+function recX01(g, profile, checkout, ctx) {
+  const legs = g.legs, won = legs.filter((l) => l.won && l.darts);
+  const ms = profile.filter((m) => m.data.key === g.key).map((m) => {
+    const ls = m.data.legs;
+    return { at: m.finishedAt, avg: x01Avg(ls), n: ls.length, w: ls.filter((l) => l.won).length, enough: recEnough(ls), t180: ls.reduce((a, l) => a + (l.t180 || 0), 0) };
+  });
+  const full = ms.filter((m) => m.avg != null && m.enough);
+  const legAvg = (l) => (l.pts / l.darts) * 3;
+
+  const bestM = recBest(full, (m) => m.avg);
+  const bestL = recBest(won, legAvg);
+  const short = recBest(won, (l) => l.darts, true);
+  const f9 = recBest(legs, (l) => (l.f9d === 9 ? l.f9 / 3 : null));
+  const hi = recBest(legs, (l) => l.hi || null);
+  const co = recBest(x01Flat(checkout).filter((l) => l.key === g.key && l.fin), (l) => l.finPts);
+  const sess = recBest(x01Sessions(legs).filter((s) => recEnough(s.legs)).map((s) => ({ at: s.at, n: s.legs.length, avg: x01Avg(s.legs) })), (s) => s.avg);
+  const m180 = recBest(ms, (m) => m.t180 || null);
+
+  const rows = [];
+  if (bestM) rows.push(recRow('Najlepsza średnia w meczu', 'legi ' + bestM.w + '/' + bestM.n + ' wygrane', fx(bestM.avg), bestM.at));
+  if (bestL) rows.push(recRow('Najlepsza średnia w legu', 'wygrany w ' + bestL.darts + ' lotkach', fx(legAvg(bestL)), bestL.at));
+  if (sess) rows.push(recRow('Najlepsza średnia sesji', sess.n + ' legów', fx(sess.avg), sess.at));
+  if (f9) rows.push(recRow('Najlepsze first 9', 'średnia z 9 pierwszych lotek lega', fx(f9.f9 / 3), f9.at));
+  if (short) rows.push(recRow('Najkrótszy wygrany leg', '', short.darts + ' lotek', short.at));
+  if (co) rows.push(recRow('Najwyższy checkout', 'zakończony na ' + co.fin, String(co.finPts), co.at));
+  if (hi) rows.push(recRow('Najwyższa tura', '', String(hi.hi), hi.at));
+  if (m180) rows.push(recRow('Najwięcej 180 w meczu', '', String(m180.t180), m180.at));
+
+  const n = ctx.wide ? 10 : 5;
+  const topM = full.slice().sort((a, b) => b.avg - a.avg).slice(0, n);
+  const topL = won.slice().sort((a, b) => legAvg(b) - legAvg(a)).slice(0, n);
+  return uiCard('X01 · ' + g.key, 'x01', recTable(rows)) +
+    (topM.length > 1 ? uiCard('Najlepsze mecze X01', 'x01', '<table><tr><th>Data</th><th>Legi</th><th>Średnia</th></tr>' +
+      topM.map((m) => '<tr><td>' + fmtDate(m.at) + '</td><td>' + m.w + '/' + m.n + '</td><td><b>' + fx(m.avg) + '</b></td></tr>').join('') + '</table>') : '') +
+    (topL.length > 1 ? uiCard('Najlepsze wygrane legi X01', 'x01', '<table><tr><th>Data</th><th>Lotki</th><th>Średnia</th></tr>' +
+      topL.map((l) => '<tr><td>' + fmtDate(l.at) + '</td><td>' + l.darts + '</td><td><b>' + fx(legAvg(l)) + '</b></td></tr>').join('') + '</table>') : '');
+}
+
+/** Bob's 27: wynik końcowy lega (ten sam co w zakładce Bob's 27), osobno dla każdego ustawienia order · mode. */
+function recBobs(matches, doubles) {
+  const legs = [];
+  for (const m of matches) for (const l of m.data.legs) if (typeof l.score === 'number') legs.push(l);
+  if (!legs.length) return '';
+  legs.sort((a, b) => new Date(a.at) - new Date(b.at));
+  const by = {};
+  for (const l of legs) { const k = (l.order || '?') + ' · ' + (l.mode || '?'); (by[k] = by[k] || []).push(l); }
+  const rows = Object.keys(by).sort((a, b) => by[b].length - by[a].length).map((k) => {
+    const b = recBest(by[k], (l) => l.score);
+    return recRow('Najlepszy wynik', k, String(b.score), b.at);
+  });
+  const dl = [];
+  for (const m of doubles) for (const l of m.data.legs) dl.push({ at: l.at, hits: l.r.reduce((a, x) => a + x[1], 0), fields: l.r.filter((x) => x[1]).length, n: l.r.length });
+  dl.sort((a, b) => new Date(a.at) - new Date(b.at));
+  const hits = recBest(dl, (l) => l.hits || null), fields = recBest(dl, (l) => l.fields || null);
+  if (hits) rows.push(recRow('Najwięcej trafionych doubli', 'lotki w jednym legu', String(hits.hits), hits.at));
+  if (fields) rows.push(recRow('Najwięcej zaliczonych pól', 'z ' + fields.n + ' w legu', String(fields.fields), fields.at));
+  return uiCard("Bob's 27", 'bobs', recTable(rows));
+}
+
+function recCheckout(matches) {
+  const legs = [];
+  for (const m of matches) for (const l of m.data.legs) legs.push(l);
+  if (!legs.length) return '';
+  legs.sort((a, b) => new Date(a.at) - new Date(b.at));
+  const ok = legs.filter((l) => l.ok);
+  const hi = recBest(ok, (l) => l.t);
+  const st = recStreak(legs, (l) => l.ok);
+  const rows = [];
+  if (hi) rows.push(recRow('Najwyższy checkout', 'w ' + hi.d + ' lotkach', String(hi.t), hi.at));
+  if (st.n) rows.push(recRow('Udane z rzędu', 'najdłuższa seria', String(st.n), st.at));
+  rows.push(recRow('Udane checkouty', 'z ' + legs.length + ' legów', String(ok.length), null));
+  return uiCard('Random Checkout', 'rc', recTable(rows));
+}
 
 // ===== src/modules/activity.js =====
 // ---------------------------------------------------------------------------
